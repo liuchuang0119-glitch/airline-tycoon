@@ -1019,6 +1019,29 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
   .region-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   .fleet-groups { grid-template-columns: 1fr; }
 }
+
+/* 机场时刻卡片 */
+.apt-list { display: flex; flex-direction: column; gap: 1px; border-radius: 8px; overflow: hidden; }
+.apt-card { background: rgba(10, 17, 27, .8); padding: 7px 12px; }
+.apt-card:hover { background: rgba(53, 220, 255, .045); }
+.apt-top { display: flex; align-items: center; gap: 8px; }
+.apt-bot {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  margin-top: 5px; padding-top: 5px; border-top: 1px solid rgba(86, 145, 200, .08);
+}
+
+/* 地图右上角：进入机场按钮 */
+.map-enter {
+  position: absolute; top: 10px; right: 10px; z-index: 4;
+  height: 30px; padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12px; font-weight: 700; letter-spacing: .3px;
+  color: #03202a;
+  background: linear-gradient(135deg, var(--cyan), #16b6e8);
+  box-shadow: 0 4px 18px rgba(53, 220, 255, .38);
+  transition: transform .14s, filter .14s;
+}
+.map-enter:hover { transform: translateY(-1px); filter: brightness(1.08); }
 </style>
 </head>
 <body>
@@ -1069,8 +1092,8 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
   <nav id="sidebar">
     <button class="nav-btn active" data-tab="dash"><i>◈</i><em>总览</em></button>
     <button class="nav-btn" data-tab="routes"><i>⇄</i><em>航线</em></button>
+    <button class="nav-btn" data-tab="airports"><i>⌂</i><em>机场</em></button>
     <button class="nav-btn" data-tab="fleet"><i>✈</i><em>机队</em></button>
-    <button class="nav-btn" data-tab="map"><i>◍</i><em>地图</em></button>
     <button class="nav-btn" data-tab="network"><i>◎</i><em>网络</em></button>
     <button class="nav-btn" data-tab="finance"><i>¥</i><em>财务</em></button>
     <button class="nav-btn" data-tab="marketing"><i>◈</i><em>营销</em></button>
@@ -1093,10 +1116,63 @@ input[type=range]::-moz-range-thumb { width: 12px; height: 12px; border-radius: 
    data.js —— 静态数据：机场 / 机型 / 事件 / 对手 / 参数
    ============================================================ */
 
+const BUILD_ID = 'v2026.12.03';   // 每次发布更新这一行，方便确认线上版本
 const WEEK_MINUTES = 0;
 const START_YEAR = 1965;
 const START_MONTH = 1;
 const END_YEAR = 2025;
+/* ---------- 机场时刻（7 级规模） ----------
+   每个机场有固定的时刻容量，容量由「机场规模等级」决定。
+   一条航线每周 F 班，就要在两端各占 F 个时刻。
+   时刻满了谁都开不了新航线，玩家可以出钱扩建（12 个月工期）。
+------------------------------------------------------------ */
+const SLOT_LEVELS = [
+  { lv: 1, slots: 200,  name: '支线' },
+  { lv: 2, slots: 400,  name: '小型' },
+  { lv: 3, slots: 600,  name: '中型' },
+  { lv: 4, slots: 800,  name: '大型' },
+  { lv: 5, slots: 1000, name: '枢纽' },
+  { lv: 6, slots: 1600, name: '国际枢纽' },
+  { lv: 7, slots: 2400, name: '超级枢纽' },
+];
+const SLOT_MAX_LEVEL = 7;
+/* 初始规模等级：市场规模 80-100 → 5 级(1000)，60-80 → 4 级(800)，依此类推 */
+function slotInitLevel(market) {
+  if (market >= 80) return 5;
+  if (market >= 60) return 4;
+  if (market >= 40) return 3;
+  if (market >= 20) return 2;
+  return 1;
+}
+const SLOT_UNIT_PRICE = 90_000;     // 一个时刻的基础价格（元），随占用率上涨
+const SLOT_OCC_BASE = 0.55;         // 空机场的价格系数
+const SLOT_OCC_K = 2.2;             // 占用率每满 100%，价格系数增加多少（平方关系）
+const SLOT_UPGRADE_MONTHS = 12;      // 扩建工期
+const SLOT_UPGRADE_UNIT = 26_000_000; // 每升一级的基础造价（再乘市场规模系数）
+const SLOT_UPGRADE_MIN_OCC = 0.85;   // 占用率达到这个比例才能扩建
+const SLOT_AUTO_UPGRADE_OCC = 0.95;  // 政府机场到这个占用率自动开工扩建
+
+/* ---------- 机场产权 ----------
+   默认是政府的（会自己扩建）。玩家/AI 可以买下来，或者在一个城市新建。
+   一个城市最多 3 座机场；同一家航司在同一城市最多拥有 1 座。
+------------------------------------------------------------ */
+const APT_MAX_PER_CITY = 3;
+const APT_BUY_UNIT = 140_000;        // 买机场：每时刻价格
+const APT_BUILD_UNIT = 150_000;      // 新建机场：每时刻价格
+const APT_OWNER_FEE = 9_000;         // 机场使用费：别人用掉的每个时刻每月给你这个数
+const APT_BUILD_MONTHS = 18;         // 新建机场工期
+const APT_SLOT_PRICE_MIN = 0.5;      // 时刻定价倍率下限
+const APT_SLOT_PRICE_MAX = 2.5;      // 时刻定价倍率上限
+const APT_PRESSURE_MONTHS = 6;       // 自有机场满时刻不扩建，多少个月后被政府收回
+
+/* ---------- 机场柜台与满意度 ----------
+   柜台 = 你在机场值机/登机口的能力。班次太多柜台不够，满意度会掉。
+------------------------------------------------------------ */
+const COUNTER_UNIT_COST = 480_000; // 每个柜台的一次性投资
+const COUNTER_CAP = 40;              // 一个柜台能应付的每周时刻数（时刻 = 离港频次）
+const SAT_DEMAND_K = 0.16;           // 满意度满值时带来多少需求加成
+
+const MAP_ZOOM_MAX = 8;         // 地图最大放大倍数
 const WEEKS_PER_TURN = 4.345;   // 一回合 = 一个月
 const WEEK_HOURS = 58;          // 单架飞机每周可用轮挡小时
 const BLOCK_OVERHEAD = 0.55;    // 每班额外地面周转小时
@@ -1867,6 +1943,20 @@ const SEASON = [0.96, 1.22, 0.86, 0.90, 0.96, 0.91, 1.18, 1.21, 0.88, 1.12, 0.85
    pool      会用的机型
    startCash 开局现金
 ------------------------------------------------------------ */
+/* 后续加入的新航空公司（1970 年起分批出现） */
+const RIVAL_NAME_POOL = [
+  ['金鹏航空', '#f6c343'], ['瀚海航空', '#4d8dff'], ['启明航空', '#a78bfa'],
+  ['南岭航空', '#2ee296'], ['北辰航空', '#35dcff'], ['朔风航空', '#8ea6bf'],
+  ['嘉禾航空', '#f6b43c'], ['远东航空', '#ff7a45'], ['云岭航空', '#4ade80'],
+  ['碧空航空', '#60a5fa'], ['沧海航空', '#f472b6'], ['流火航空', '#f97316'],
+  ['苍梧航空', '#34d399'], ['鸣沙航空', '#eab308'], ['白鹭航空', '#e2e8f0'],
+  ['赤霄航空', '#ef4444'], ['青岚航空', '#22d3ee'], ['烛龙航空', '#c084fc'],
+  ['长风航空', '#38bdf8'], ['雁门航空', '#facc15'], ['龙泉航空', '#14b8a6'],
+  ['云梦航空', '#818cf8'], ['瀚漠航空', '#fb923c'], ['极光航空', '#67e8f9'],
+  ['星槎航空', '#a3e635'], ['江月航空', '#f9a8d4'], ['楚天航空', '#5eead4'],
+  ['昆仑航空', '#93c5fd'], ['朝阳航空', '#fdba74'], ['锦官航空', '#fca5a5'],
+];
+
 const RIVAL_DEFS = [
   { id:'tianqiong', name:'天穹航空', color:'#ff7a45', style:'全服务巨头',
     hubs:['PEK','PVG'], priceLevel:1.10, expand:0.62, maxDist:12000, minDist:600,
@@ -2243,6 +2333,52 @@ function typePool(state, typeId, role) {
   };
 }
 
+/* ---------------- 航线执飞机组 ----------------
+   一条航线可以指定具体哪几架飞机来飞；不指定就走老逻辑（同机型按比例分摊）。
+------------------------------------------------------------ */
+
+function assignedPlanes(state, route) {
+  if (!route || !Array.isArray(route.planes) || !route.planes.length) return null;
+  const live = route.planes
+    .map(uid => state.planes.find(p => p.uid === uid))
+    .filter(p => p && p.status !== 'stored');
+  return live.length ? live : null;
+}
+
+/* 这架飞机被哪条航线占用（没占用返回 null） */
+function routeOfPlane(state, uid) {
+  for (const r of state.routes) {
+    if (Array.isArray(r.planes) && r.planes.includes(uid)) return r;
+  }
+  return null;
+}
+
+/* 某条航线还能加哪些飞机：同机型、没被别的航线占用 */
+function freePlanesFor(state, typeId, routeId) {
+  const route = state.routes.find(r => r.id === routeId);
+  const mine = route && Array.isArray(route.planes) ? route.planes : [];
+  return state.planes.filter(p =>
+    p.typeId === typeId && p.status !== 'stored' &&
+    (mine.includes(p.uid) || !routeOfPlane(state, p.uid))
+  );
+}
+
+function setRoutePlanes(state, routeId, uids) {
+  const route = state.routes.find(r => r.id === routeId);
+  if (!route) return { ok: false, msg: '航线不存在' };
+  const clean = [];
+  for (const uid of uids) {
+    const p = state.planes.find(x => x.uid === uid);
+    if (!p) continue;
+    if (p.typeId !== route.typeId) return { ok: false, msg: '只能选同机型的飞机' };
+    const other = routeOfPlane(state, uid);
+    if (other && other.id !== routeId) return { ok: false, msg: '这架飞机已经在别的航线上' };
+    clean.push(uid);
+  }
+  route.planes = clean;
+  return { ok: true, count: clean.length };
+}
+
 /* ---------------- 客舱配置 ---------------- */
 
 /* 新机默认布局：约 8% 商务舱座位，宽体再加一点点头等舱 */
@@ -2254,10 +2390,50 @@ function defaultCabin(type) {
   return { f, c, y };
 }
 
+/* 一座航线上实际执行的客舱布局 = 该机型所有飞机布局的平均
+   （同型号的飞机可以各自改装，航线按机队平均值来算） */
 function cabinOf(state, typeId) {
-  let c = state.cabins[typeId];
-  if (!c) { c = defaultCabin(TYPE_BY_ID[typeId]); state.cabins[typeId] = c; }
-  return c;
+  const planes = (state.planes || []).filter(p => p.typeId === typeId);
+  if (!planes.length) {
+    const c = state.cabins[typeId];
+    return c || defaultCabin(TYPE_BY_ID[typeId]);
+  }
+  const use = planes.map(p => p.cabin || (p.cabin = defaultCabin(TYPE_BY_ID[typeId])));
+  if (use.length === 1) return use[0];
+  const n = use.length;
+  const f = use.reduce((s, c) => s + (c.f || 0), 0) / n;
+  const c2 = use.reduce((s, c) => s + (c.c || 0), 0) / n;
+  const y = use.reduce((s, c) => s + (c.y || 0), 0) / n;
+  return { f: Math.round(f), c: Math.round(c2), y: Math.round(y) };
+}
+
+/* 单架飞机的布局调整（会按机型座位上限裁剪） */
+function setPlaneCabin(state, uidOrType, want) {
+  const plane = typeof uidOrType === 'number'
+    ? state.planes.find(p => p.uid === uidOrType)
+    : state.planes.find(p => p.typeId === uidOrType);
+  if (!plane) return { ok: false, msg: '找不到这架飞机' };
+  const type = TYPE_BY_ID[plane.typeId];
+  const max = type.seats;
+  let f = Math.max(0, Math.round(want.f || 0));
+  let c = Math.max(0, Math.round(want.c || 0));
+  let y = Math.max(0, Math.round(want.y || 0));
+  const used = () => f * CABIN_BY_KEY.f.weight + c * CABIN_BY_KEY.c.weight + y;
+  let over = used() - max;
+  if (over > 0) { const t = Math.min(y, Math.ceil(over)); y -= t; over -= t; }
+  if (over > 0) { const t = Math.min(c, Math.ceil(over / CABIN_BY_KEY.c.weight)); c -= t; over -= t * CABIN_BY_KEY.c.weight; }
+  if (over > 0) { const t = Math.min(f, Math.ceil(over / CABIN_BY_KEY.f.weight)); f -= t; }
+  plane.cabin = { f, c, y };
+  return { ok: true, cabin: plane.cabin, uid: plane.uid };
+}
+
+/* 一组飞机的平均客舱布局 */
+function blendedCabin(state, planes) {
+  if (!planes || !planes.length) return null;
+  if (planes.length === 1) return planes[0].cabin || defaultCabin(TYPE_BY_ID[planes[0].typeId]);
+  const n = planes.length;
+  const sum = k => planes.reduce((s, p) => s + ((p.cabin || defaultCabin(TYPE_BY_ID[p.typeId]))[k] || 0), 0) / n;
+  return { f: Math.round(sum('f')), c: Math.round(sum('c')), y: Math.round(sum('y')) };
 }
 
 /* 已占用的"经济舱当量"座位 */
@@ -2296,6 +2472,7 @@ function setCabin(state, typeId, want) {
   if (over > 0) { const t = Math.min(f, Math.ceil(over / CABIN_BY_KEY.f.weight)); f -= t; }
 
   state.cabins[typeId] = { f, c, y };
+  for (const p of state.planes) if (p.typeId === typeId) p.cabin = { f, c, y };
   return state.cabins[typeId];
 }
 
@@ -2516,12 +2693,18 @@ function rivalTryOpen(state, r, season) {
   const pick = cands[Math.floor(Math.random() * Math.min(3, cands.length))];
 
   const maxF = maxFlights(pick.type, pick.dist);
-  const freq = Math.max(1, Math.round(maxF * (0.45 + r.expand * 0.42)));
+  let freq = Math.max(1, Math.round(maxF * (0.45 + r.expand * 0.42)));
   const planes = Math.max(1, Math.ceil(freq * blockHours(pick.type, pick.dist) / WEEK_HOURS));
-  const cost = planes * pick.type.priceUsed;
+  // 时刻不够就降班次，降到 1 班还不够就换目的地
+  const slotAvail = Math.min(slotInfo(state, originCode).free, slotInfo(state, pick.dest.code).free);
+  if (slotAvail < 1) return false;
+  const finalFreq = Math.min(freq, slotAvail);
+  const slotCost = slotPrice(state, originCode, finalFreq) + slotPrice(state, pick.dest.code, finalFreq);
+  const cost = planes * pick.type.priceUsed + slotCost;
   if (r.cash < cost) return false;
 
   const priceMul = clamp(r.priceLevel * (0.94 + Math.random() * 0.12), 0.6, 1.7);
+  freq = finalFreq;
   const rt = makeRivalRoute(state, r, originCode, pick.dest.code, pick.type.id, freq, priceMul);
 
   // 先试算一下，明显亏钱就不开
@@ -2626,6 +2809,23 @@ function simulateRivals(state, opts = {}) {
     const due = opts.seed || ((state.turn + r.phase) % period === 0);
     if (!due) continue;
 
+    // AI 也会收购机场（每几年一次机会）
+    if (Math.random() < 0.10) {
+      const cands = (r.hubs || []).flatMap(h => cityAirports(APT_BY_CODE[h] ? APT_BY_CODE[h].city : ''))
+        .filter(a => !airportOwner(state, a.code))
+        .filter(a => !cityAirports(a.city).some(x => airportOwner(state, x.code) === r.id));
+      if (cands.length) {
+        const apt = cands[Math.floor(Math.random() * cands.length)];
+        const price = aptBuyPrice(state, apt.code);
+        if (r.cash > price * 2.2) {
+          r.cash -= price;
+          state.aptOwner = state.aptOwner || {};
+          state.aptOwner[apt.code] = r.id;
+          pushRivalNews(r, state.turn, `收购了 ${apt.city} 机场`);
+        }
+      }
+    }
+
     rivalCloseLosses(state, r, season);
 
     // 扩张
@@ -2662,6 +2862,75 @@ function seedRivals(state) {
   refreshRivalStats(state);
 }
 
+/* ---------------- 新航司入场 ---------------- */
+
+const RIVAL_JOIN_UNTIL = 1990;   // 这个年份之后不再有新航司
+const RIVAL_TOTAL_CAP = 60;      // 世界上的航司总数上限
+
+/* 造一家新航司：名字、配色、枢纽、风格都随机 */
+function makeNewRival(state, idx) {
+  const pool = RIVAL_NAME_POOL.filter(p => !state.rivals.some(r => r.name === p[0]));
+  const pick = pool.length ? pool[Math.floor(Math.random() * pool.length)]
+                           : [`新航航空${state.rivals.length + 1}`, '#8ea6bf'];
+
+  // 枢纽：挑一个市场上、还没被占满的城市
+  const hubCandidates = AIRPORTS
+    .filter(a => a.market >= 24 && a.market <= 80)
+    .sort((a, b) => b.market - a.market)
+    .slice(0, 90);
+  const taken = new Map();
+  for (const r of state.rivals) for (const h of r.hubs) taken.set(h, (taken.get(h) || 0) + 1);
+  const free = hubCandidates.filter(a => (taken.get(a.code) || 0) < 2);
+  const hub = (free.length ? free : hubCandidates)[Math.floor(Math.random() * (free.length || hubCandidates.length))];
+
+  const styles = ['干线型', '区域型', '低成本', '度假型', '枢纽辐射'];
+  const scale = 0.5 + Math.random() * 0.8;
+
+  return makeRival({
+    id: 'n' + Math.floor(Math.random() * 1e9).toString(36) + idx,
+    name: pick[0],
+    color: pick[1],
+    style: styles[Math.floor(Math.random() * styles.length)],
+    desc: '后起之秀，趁市场扩张挤进了这条跑道。',
+    hubs: [hub.code],
+    priceLevel: 0.88 + Math.random() * 0.24,
+    expand: 0.30 + Math.random() * 0.35,
+    maxDist: 4200 + Math.random() * 3600,
+    minDist: 320,
+    poolCats: Math.random() < 0.6 ? ['narrow'] : ['narrow', 'wide'],
+    actEvery: 2 + Math.floor(Math.random() * 2),
+    startCash: Math.round(120_000_000 * scale),
+  }, state.rivals.length);
+}
+
+/* 一年一次机会：到点了就放进 5-10 家 */
+function maybeSpawnRivals(state) {
+  if (state.year > RIVAL_JOIN_UNTIL) return 0;
+  if (state.year < 1970) return 0;
+  if (state.rivals.length >= RIVAL_TOTAL_CAP) return 0;
+  if (state.nextRivalTurn == null) state.nextRivalTurn = state.turn + 24 + Math.floor(Math.random() * 36);
+  if (state.turn < state.nextRivalTurn) return 0;
+
+  const n = Math.min(5 + Math.floor(Math.random() * 6), RIVAL_TOTAL_CAP - state.rivals.length);
+  const born = [];
+  for (let i = 0; i < n; i++) {
+    const r = makeNewRival(state, i);
+    // 新公司开局先飞 2-3 条线
+    r.cash = Math.max(r.cash, 4_000_000_000);
+    for (let k = 0; k < 2 + Math.floor(Math.random() * 2); k++) rivalTryOpen(state, r, seasonOf(state));
+    r.cash = Math.max(80_000_000, r.cash * 0.35);
+    state.rivals.push(r);
+    born.push(r);
+  }
+  rebuildRivalSeats(state);
+  // 下一次：5-10 年后
+  state.nextRivalTurn = state.turn + (60 + Math.floor(Math.random() * 61));
+  pushLog(state, 'info', `${born.length} 家新航空公司成立`,
+    born.map(r => r.name).join('、') + ' 拿到了运营许可，市场更挤了。');
+  state.pendingRivalNews = { count: born.length, names: born.map(r => r.name), year: state.year };
+  return born.length;
+}
+
 /* ---------------- 航线计算 ---------------- */
 
 function routeStats(state, route, opts = {}) {
@@ -2670,9 +2939,17 @@ function routeStats(state, route, opts = {}) {
   const dist = distance(a, b);
   const bh = blockHours(type, dist);
 
-  // 运力约束（同机型所有航线按比例分摊）
+  // 运力约束：指定了执飞飞机就只看这几架，否则同机型所有航线按比例分摊
+  const own = assignedPlanes(state, route);
   const pool = typePool(state, route.typeId);
-  const scale = opts.ignoreCapacity ? 1 : pool.scale;
+  let scale;
+  if (own) {
+    const avail = own.length * WEEK_HOURS;
+    const need = route.freq * bh;
+    scale = opts.ignoreCapacity ? 1 : (need > 0 ? Math.min(1, avail / need) : 1);
+  } else {
+    scale = opts.ignoreCapacity ? 1 : pool.scale;
+  }
   const flights = route.freq * scale;
 
   // 季节 / 成熟度
@@ -2713,8 +2990,8 @@ function routeStats(state, route, opts = {}) {
   const namedSeats = namedRivalSeats(state, a, b);
   const rivalSeats = bgSeats + namedSeats;
 
-  // 客舱
-  const cab = cabinOf(state, route.typeId);
+  // 客舱：指定了飞机就按这几架的平均布局
+  const cab = own ? blendedCabin(state, own) : cabinOf(state, route.typeId);
   const totalSeatsPerFlight = cabinTotal(cab);
   let seats = Math.round(flights * totalSeatsPerFlight);
   const share = seats > 0 ? seats / (seats + rivalSeats) : 0;
@@ -3010,6 +3287,469 @@ function allianceEconomy(state) {
   return { fee, interline, partners: partners.length, memberCount: al.members.length, founder: isFounder };
 }
 
+/* ---------------- 机场产权 ---------------- */
+
+/* 同一城市（location）的所有机场 */
+function cityAirports(city) {
+  return AIRPORTS.filter(a => a.city === city);
+}
+
+/* 产权查询：没有记录就是政府 */
+function airportOwner(state, code) {
+  return (state.aptOwner && state.aptOwner[code]) || null;
+}
+/* 机场归谁：'gov' | 'me' | 对手 id */
+function aptOwnerLabel(state, code) {
+  const o = airportOwner(state, code);
+  if (!o) return { kind: 'gov', name: '政府' };
+  if (o === 'me') return { kind: 'me', name: '你' };
+  const r = (state.rivals || []).find(x => x.id === o);
+  return { kind: 'ai', name: r ? r.name : '对手' };
+}
+
+function aptBuyPrice(state, code) {
+  const info = slotInfo(state, code);
+  return Math.round(info.cap * APT_BUY_UNIT * (0.7 + APT_BY_CODE[code].market / 100));
+}
+
+function aptBuildPrice(state, city) {
+  const apt = cityAirports(city)[0] || APT_BY_CODE[city];
+  return Math.round(APT_BUILD_UNIT * 400 * (0.7 + (apt ? apt.market : 40) / 100));
+}
+
+/* 能不能买这座机场 */
+/* 从对手手里买机场要付溢价；它的枢纽更贵（对方不肯轻易卖） */
+function aptTakeoverMul(state, code) {
+  const owner = airportOwner(state, code);
+  if (!owner || owner === 'me') return 1;
+  const r = (state.rivals || []).find(x => x.id === owner);
+  if (!r) return 2.0;
+  return (r.hubs || []).includes(code) ? 3.2 : 2.2;
+}
+
+function canBuyAirport(state, code) {
+  const apt = APT_BY_CODE[code];
+  if (!apt) return { ok: false, msg: '机场不存在' };
+  const owner = airportOwner(state, code);
+  if (owner === 'me') return { ok: false, msg: '这座机场已经是你的了' };
+  const mine = cityAirports(apt.city).filter(a => airportOwner(state, a.code) === 'me');
+  if (mine.length >= 1) return { ok: false, msg: `你在 ${apt.city} 已经有一座机场了` };
+  const mul = aptTakeoverMul(state, code);
+  const price = Math.round(aptBuyPrice(state, code) * mul);
+  if (state.cash < price) return { ok: false, msg: `现金不足，需要 ${fmtMoney(price)}` };
+  const from = owner ? aptOwnerLabel(state, code).name : '政府';
+  return { ok: true, price, from, mul, rival: owner && owner !== 'me' ? owner : null };
+}
+
+function buyAirport(state, code) {
+  const c = canBuyAirport(state, code);
+  if (!c.ok) return c;
+  state.cash -= c.price;
+  // 钱付给原主人
+  if (c.rival) {
+    const r = (state.rivals || []).find(x => x.id === c.rival);
+    if (r) r.cash += c.price;
+  }
+  state.aptOwner = state.aptOwner || {};
+  state.aptOwner[code] = 'me';
+  const apt = APT_BY_CODE[code];
+  pushLog(state, 'good', `收购 ${apt.city} 机场`,
+    c.rival
+      ? `从 ${c.from} 手里买下，花了 ${fmtMoney(c.price)}（含溢价），从此这里的使用费归你。`
+      : `花了 ${fmtMoney(c.price)}，从此这里的使用费归你。`);
+  checkAchievements(state);
+  return { ok: true, price: c.price, from: c.from };
+}
+
+/* ---------------- 机场定价 ---------------- */
+
+function setSlotPriceMul(state, code, mul) {
+  const v = clamp(Number(mul) || 1, APT_SLOT_PRICE_MIN, APT_SLOT_PRICE_MAX);
+  state.aptPriceMul = state.aptPriceMul || {};
+  state.aptPriceMul[code] = Math.round(v * 20) / 20;   // 0.05 一档
+  return { ok: true, mul: state.aptPriceMul[code] };
+}
+
+function slotPriceMul(state, code) {
+  return (state.aptPriceMul && state.aptPriceMul[code]) || 1;
+}
+
+/* ---------------- 新建机场 ---------------- */
+
+function buildableCities(state, owner = 'me') {
+  const out = [];
+  const seen = new Set();
+  for (const a of AIRPORTS) {
+    if (seen.has(a.city)) continue;
+    seen.add(a.city);
+    const list = cityAirports(a.city);
+    if (list.length >= APT_MAX_PER_CITY) continue;
+    if (list.some(x => airportOwner(state, x.code) === owner)) continue;
+    out.push({ city: a.city, count: list.length, base: a });
+  }
+  return out.sort((x, y) => y.base.market - x.base.market);
+}
+
+function canBuildAirport(state, code) {
+  const apt0 = APT_BY_CODE[code];
+  if (!apt0) return { ok: false, msg: '机场不存在' };
+  const city = apt0.city;
+  const list = cityAirports(city);
+  if (list.length >= APT_MAX_PER_CITY) return { ok: false, msg: `${city} 已经有 ${APT_MAX_PER_CITY} 座机场了` };
+  if (list.some(a => airportOwner(state, a.code) === 'me')) return { ok: false, msg: `你在 ${city} 已经有一座机场了` };
+  const price = aptBuildPrice(state, city);
+  if (state.cash < price) return { ok: false, msg: `现金不足，新建需要 ${fmtMoney(price)}` };
+  return { ok: true, price };
+}
+
+function startBuildAirport(state, code) {
+  const c = canBuildAirport(state, code);
+  if (!c.ok) return c;
+  const city = APT_BY_CODE[code].city;
+  state.cash -= c.price;
+  state.aptBuilds = state.aptBuilds || [];
+  state.aptBuilds.push({ city, doneTurn: state.turn + APT_BUILD_MONTHS });
+  pushLog(state, 'info', `${city} 新机场开工`, `投资 ${fmtMoney(c.price)}，工期 ${APT_BUILD_MONTHS} 个月。`);
+  return { ok: true, price: c.price, months: APT_BUILD_MONTHS };
+}
+
+/* 把一个新机场塞进全局机场表（存档读回时也要跑一遍） */
+function registerAirport(spec) {
+  if (APT_BY_CODE[spec.code]) return APT_BY_CODE[spec.code];
+  const apt = {
+    id: AIRPORTS.length, code: spec.code, city: spec.city, country: spec.country,
+    continent: spec.continent || '其他', lat: spec.lat, lon: spec.lon,
+    market: spec.market, fee: spec.fee, built: true,
+  };
+  AIRPORTS.push(apt);
+  APT_BY_CODE[spec.code] = apt;
+  return apt;
+}
+
+function finishBuilds(state) {
+  if (!state.aptBuilds || !state.aptBuilds.length) return;
+  const rest = [];
+  for (const b of state.aptBuilds) {
+    if (state.turn < b.doneTurn) { rest.push(b); continue; }
+    const list = cityAirports(b.city);
+    const base = list[0];
+    const code = base.code + list.length;          // CTU + 2 → "CTU2"
+    const spec = {
+      code, city: base.city, country: base.country, continent: base.continent,
+      lat: base.lat + (Math.random() - 0.5) * 0.12,
+      lon: base.lon + (Math.random() - 0.5) * 0.12,
+      market: Math.max(8, Math.round(base.market * 0.55)),
+      fee: base.fee,
+    };
+    registerAirport(spec);
+    state.aptOwner = state.aptOwner || {};
+    state.aptOwner[code] = 'me';
+    state.builtAirports = state.builtAirports || [];
+    state.builtAirports.push({ ...spec, owner: 'me' });
+    pushLog(state, 'good', `${base.city} 新机场落成`,
+      `${code} 正式启用，时刻容量 ${slotCapacity(APT_BY_CODE[code], slotInfo(state, code).level)} 个，归你所有。`);
+  }
+  state.aptBuilds = rest;
+}
+
+/* ---------------- 满意度系统 ----------------
+   三个维度：
+     1. 机队舒适度（机龄 + 客舱服务等级）
+     2. 本大洲知名度（当地航线数 + 区域广告）
+     3. 机场柜台满意度（柜台数量 vs 离港班次）
+------------------------------------------------------------ */
+
+/* 1) 机队舒适度：机龄越新、客舱服务越高，越舒服 */
+function comfortScore(state) {
+  const n = state.planes.length;
+  if (!n) return 50;
+  const avgAge = state.planes.reduce((s, p) => s + p.age, 0) / n;
+  const agePart = Math.max(0, 30 - avgAge * 2.2);          // 0 年 → +30，14 年 → 0
+  const svc = serviceRepEffect(state) * 120;               // 复用客舱服务权重
+  return clamp(52 + agePart + svc, 5, 100);
+}
+
+/* 2) 本大洲知名度：在这个洲飞多少、投了多少广告 */
+function awarenessScore(state, continent) {
+  if (!continent) return 50;
+  let routes = 0;
+  for (const r of state.routes) {
+    const A = APT_BY_CODE[r.a], B = APT_BY_CODE[r.b];
+    if ((A && A.continent === continent) || (B && B.continent === continent)) routes++;
+  }
+  const adLv = (state.regionAds && state.regionAds[continent]) || 0;
+  return clamp(20 + routes * 6 + adLv * 7, 5, 100);
+}
+
+/* 3) 机场柜台满意度：该机场的离港班次 ÷ 你能服务的班次 */
+function departuresAt(state, code) {
+  return (state.routes || []).reduce((s, r) =>
+    s + ((r.a === code ? r.freq : 0) + (r.b === code ? r.freq : 0)), 0);
+}
+
+function counterNeed(state, code) {
+  return Math.max(1, Math.ceil(departuresAt(state, code) / COUNTER_CAP));
+}
+
+function counterScore(state, code) {
+  const have = (state.counters && state.counters[code]) || 0;
+  const need = counterNeed(state, code);
+  if (have >= need) return clamp(100 - (have - need) * 2, 60, 100);
+  // 一个柜台都没有：蹭机场公共柜台，勉强能用但不舒服
+  if (have === 0) return clamp(64 - need * 4, 28, 64);
+  return clamp(100 - (need - have) * 16, 28, 100);
+}
+
+/* 一条航线两端的综合满意度（0–100） */
+function routeSatisfaction(state, route) {
+  if (!route) return { comfort: comfortScore(state), aware: 50, counter: 50, total: comfortScore(state) * 0.38 + 50 * 0.62 };
+  const A = APT_BY_CODE[route.a], B = APT_BY_CODE[route.b];
+  const comfort = comfortScore(state);
+  const aware = (awarenessScore(state, A.continent) + awarenessScore(state, B.continent)) / 2;
+  const counter = (counterScore(state, route.a) + counterScore(state, route.b)) / 2;
+  return { comfort, aware, counter, total: comfort * 0.38 + aware * 0.27 + counter * 0.35 };
+}
+
+function satisfactionDemandMult(sat) {
+  return 0.82 + (sat / 100) * SAT_DEMAND_K * 2;   // 55 分≈1.00，0 → 0.82，100 → 1.14
+}
+
+/* 买柜台 */
+function counterPrice(state, code) {
+  const apt = APT_BY_CODE[code];
+  return Math.round(COUNTER_UNIT_COST * (0.7 + apt.market / 100));
+}
+
+function sellCounters(state, code, n) {
+  const apt = APT_BY_CODE[code];
+  if (!apt) return { ok: false, msg: '机场不存在' };
+  const have = (state.counters && state.counters[code]) || 0;
+  if (have < n) return { ok: false, msg: `这里只有 ${have} 个柜台` };
+  const refund = Math.round(counterPrice(state, code) * 0.6) * n;
+  state.counters[code] = have - n;
+  state.cash += refund;
+  pushLog(state, 'info', `${apt.city} 撤掉 ${n} 个柜台`, `退回 ${fmtMoney(refund)}，剩 ${state.counters[code]} 个。`);
+  return { ok: true, refund };
+}
+
+function buyCounters(state, code, n) {
+  const apt = APT_BY_CODE[code];
+  if (!apt) return { ok: false, msg: '机场不存在' };
+  const cost = counterPrice(state, code) * n;
+  if (state.cash < cost) return { ok: false, msg: `现金不足，需要 ${fmtMoney(cost)}` };
+  state.cash -= cost;
+  state.counters = state.counters || {};
+  state.counters[code] = (state.counters[code] || 0) + n;
+  pushLog(state, 'info', `${apt.city} 新增 ${n} 个柜台`, `投入 ${fmtMoney(cost)}，现在共有 ${state.counters[code]} 个。`);
+  return { ok: true, cost };
+}
+
+/* ---------------- 机场时刻 ---------------- */
+
+/* 政府机场满了自动扩建；AI 的机场由 AI 自己出钱 */
+/* 自有机场长期满时刻又不扩建 → 政府收回 */
+function checkAirportPressure(state) {
+  state.aptPressure = state.aptPressure || {};
+  for (const apt of AIRPORTS) {
+    const owner = airportOwner(state, apt.code);
+    const info = slotInfo(state, apt.code);
+    const needsExpand = info.free <= 0 && !info.upgrading && !info.maxLevel;
+    if (!owner || !needsExpand) { delete state.aptPressure[apt.code]; continue; }
+
+    const m = (state.aptPressure[apt.code] || 0) + 1;
+    state.aptPressure[apt.code] = m;
+
+    if (m === 3) {
+      const who = owner === 'me' ? '你' : aptOwnerLabel(state, apt.code).name;
+      pushLog(state, 'bad', `${apt.city} 机场时刻告急`,
+        `${who}的这座机场已经连续 3 个月满负荷却没扩建，再有 ${APT_PRESSURE_MONTHS - 3} 个月不处理就会被政府收回。`);
+    }
+    if (m >= APT_PRESSURE_MONTHS) {
+      const who = owner === 'me' ? '你' : aptOwnerLabel(state, apt.code).name;
+      delete state.aptOwner[apt.code];
+      delete state.aptPressure[apt.code];
+      pushLog(state, 'bad', `${apt.city} 机场被政府收回`,
+        `${who}连续 ${APT_PRESSURE_MONTHS} 个月没有扩建，机场收归国有。`);
+      state.pendingAirportSeized = { city: apt.city, code: apt.code, who };
+    }
+  }
+}
+
+function autoUpgradeAirports(state) {
+  for (const apt of AIRPORTS) {
+    const info = slotInfo(state, apt.code);
+    if (info.maxLevel || info.upgrading) continue;
+    if (info.occ < SLOT_AUTO_UPGRADE_OCC && info.free > 0) continue;
+    const owner = airportOwner(state, apt.code);
+    if (!owner) {
+      // 政府出钱
+      state.aptUpgrades = state.aptUpgrades || {};
+      state.aptUpgrades[apt.code] = { toLevel: info.level + 1, doneTurn: state.turn + SLOT_UPGRADE_MONTHS };
+      pushLog(state, 'info', `${apt.city} 机场扩建开工`,
+        `时刻已满，政府出资把规模从 ${info.level} 级扩到 ${info.level + 1} 级，工期 ${SLOT_UPGRADE_MONTHS} 个月。`);
+    } else if (owner !== 'me') {
+      // AI 自己掏钱扩建
+      const r = state.rivals.find(x => x.id === owner);
+      if (!r) continue;
+      const cost = upgradeCost(state, apt.code);
+      if (r.cash < cost) continue;
+      r.cash -= cost;
+      state.aptUpgrades = state.aptUpgrades || {};
+      state.aptUpgrades[apt.code] = { toLevel: info.level + 1, doneTurn: state.turn + SLOT_UPGRADE_MONTHS };
+    }
+  }
+}
+
+/* 机场使用费：别人在这个机场占用的时刻，每月给拥有者交钱 */
+function airportFeeIncome(state) {
+  let income = 0;
+  for (const [code, owner] of Object.entries(state.aptOwner || {})) {
+    if (owner !== 'me') continue;
+    // 自己用的不算，只收别人的
+    let others = 0;
+    for (const rv of state.rivals || []) {
+      for (const rt of rv.routes) if (rt.a === code || rt.b === code) others += rt.freq;
+    }
+    const mul = (state.aptPriceMul && state.aptPriceMul[code]) || 1;
+    income += others * APT_OWNER_FEE * mul;
+  }
+  return income;
+}
+
+/* 我买下的机场自己用时刻不花钱 */
+function ownsAirport(state, code) {
+  return airportOwner(state, code) === 'me';
+}
+
+function checkAirportUpgrades(state) {
+  if (!state.aptUpgrades) return;
+  for (const [code, up] of Object.entries(state.aptUpgrades)) {
+    if (state.turn < up.doneTurn) continue;
+    state.aptLevels = state.aptLevels || {};
+    state.aptLevels[code] = up.toLevel;
+    delete state.aptUpgrades[code];
+    const apt = APT_BY_CODE[code];
+    pushLog(state, 'good', `${apt.city} 机场扩建完工`,
+      `规模升到 ${up.toLevel} 级，时刻容量达到 ${slotCapacity(apt, up.toLevel)} 个。`);
+  }
+}
+
+/* 机场当前规模等级：默认由市场规模决定，扩建后记在 state.aptLevels 里 */
+function airportLevel(state, code) {
+  const apt = APT_BY_CODE[code];
+  if (!apt) return 1;
+  const override = state.aptLevels && state.aptLevels[code];
+  return override || slotInitLevel(apt.market);
+}
+
+function slotCapacity(apt, level) {
+  const lv = level || slotInitLevel(apt.market);
+  const row = SLOT_LEVELS[Math.min(SLOT_MAX_LEVEL, Math.max(1, lv)) - 1];
+  return row.slots;
+}
+
+/* 已经占用的时刻：玩家自己的 + 所有对手的（对手的部分每次从航线重算，避免记错账） */
+function slotUsed(state, code) {
+  let n = 0;
+  for (const r of state.routes || []) {
+    if (r.a === code || r.b === code) n += r.freq;
+  }
+  for (const rv of state.rivals || []) {
+    for (const rt of rv.routes) {
+      if (rt.a === code || rt.b === code) n += rt.freq;
+    }
+  }
+  return n;
+}
+
+function slotInfo(state, code) {
+  const apt = APT_BY_CODE[code];
+  const lv = airportLevel(state, code);
+  const cap = slotCapacity(apt, lv);
+  const up = state.aptUpgrades && state.aptUpgrades[code];
+  const used = slotUsed(state, code);
+  const mine = (state.routes || []).reduce((s, r) =>
+    s + ((r.a === code ? r.freq : 0) + (r.b === code ? r.freq : 0)), 0);
+  return {
+    cap, used: Math.min(used, cap), mine,
+    free: Math.max(0, cap - used),
+    occ: Math.min(1, used / cap),
+    level: lv,
+    levelName: SLOT_LEVELS[lv - 1].name,
+    maxLevel: lv >= SLOT_MAX_LEVEL,
+    upgrading: up ? { toLevel: up.toLevel, monthsLeft: Math.max(0, up.doneTurn - state.turn) } : null,
+  };
+}
+
+/* 此刻再买 n 个时刻要多少钱：机场越挤越贵 */
+function slotPrice(state, code, n) {
+  if (state.aptOwner && state.aptOwner[code] === 'me') return 0;   // 自己的机场，时刻免费
+  const mul = (state.aptPriceMul && state.aptPriceMul[code]) || 1;
+  const apt = APT_BY_CODE[code];
+  const info = slotInfo(state, code);
+  const base = Math.round(SLOT_UNIT_PRICE * (apt.fee || 1));
+  let total = 0;
+  for (let i = 0; i < n; i++) {
+    const occ = Math.min(1, (info.used + i) / info.cap);
+    total += Math.round(base * (SLOT_OCC_BASE + occ * occ * SLOT_OCC_K));
+  }
+  return Math.round(total * mul);
+}
+
+/* 开航线/加班前先问一句能不能拿到时刻 */
+function slotCheck(state, aCode, bCode, freq) {
+  const a = slotInfo(state, aCode), b = slotInfo(state, bCode);
+  const cost = slotPrice(state, aCode, freq) + slotPrice(state, bCode, freq);
+  const okA = a.free >= freq, okB = b.free >= freq;
+  return {
+    ok: okA && okB, cost, aCode, bCode, a, b, freq,
+    maxFreq: Math.min(a.free, b.free),
+    msg: !okA && !okB
+      ? `${APT_BY_CODE[aCode].city} 和 ${APT_BY_CODE[bCode].city} 的时刻都满了`
+      : !okA
+        ? `${APT_BY_CODE[aCode].city} 只剩 ${a.free} 个时刻`
+        : !okB ? `${APT_BY_CODE[bCode].city} 只剩 ${b.free} 个时刻` : '',
+  };
+}
+
+/* 扩建机场：工期 12 个月，期间容量不变 */
+function upgradeCost(state, code) {
+  const apt = APT_BY_CODE[code];
+  const lv = airportLevel(state, code);
+  return Math.round(SLOT_UPGRADE_UNIT * (1 + lv * 0.45) * (0.7 + apt.market / 100));
+}
+
+function canUpgradeAirport(state, code) {
+  const owner = airportOwner(state, code);
+  if (owner !== 'me') {
+    return {
+      ok: false,
+      msg: owner
+        ? `这是 ${aptOwnerLabel(state, code).name} 的机场，要扩建得先把它买下来`
+        : '这是政府的机场，政府会自己扩建；想自己说了算就先收购',
+    };
+  }
+  const info = slotInfo(state, code);
+  if (info.maxLevel) return { ok: false, msg: '已经是最高等级' };
+  if (info.upgrading) return { ok: false, msg: `正在改造中，还要 ${info.upgrading.monthsLeft} 个月` };
+  if (info.occ < SLOT_UPGRADE_MIN_OCC) return { ok: false, msg: `时刻占用需达到 ${Math.round(SLOT_UPGRADE_MIN_OCC * 100)}% 才能扩建（当前 ${Math.round(info.occ * 100)}%）` };
+  const cost = upgradeCost(state, code);
+  if (state.cash < cost) return { ok: false, msg: `现金不足，扩建需要 ${fmtMoney(cost)}` };
+  return { ok: true, cost, from: info.level, to: info.level + 1 };
+}
+
+function startAirportUpgrade(state, code) {
+  const c = canUpgradeAirport(state, code);
+  if (!c.ok) return c;
+  state.cash -= c.cost;
+  state.aptUpgrades = state.aptUpgrades || {};
+  state.aptUpgrades[code] = { toLevel: c.to, doneTurn: state.turn + SLOT_UPGRADE_MONTHS };
+  const apt = APT_BY_CODE[code];
+  pushLog(state, 'info', `${apt.city} 机场扩建开工`,
+    `规模 ${c.from} 级 → ${c.to} 级，工期 ${SLOT_UPGRADE_MONTHS} 个月，投资 ${fmtMoney(c.cost)}。`);
+  return { ok: true, cost: c.cost, months: SLOT_UPGRADE_MONTHS };
+}
+
 /* ---------------- 公司层面 ---------------- */
 
 function planeWeeklyFixed(planeDef, leased) {
@@ -3123,6 +3863,7 @@ function makePlane(state, typeId, opts = {}) {
     pricePaid: opts.pricePaid != null ? opts.pricePaid
       : (opts.used ? t.priceUsed : t.priceNew),
     name: 'B-' + (1000 + Math.floor(Math.random() * 8999)),
+    cabin: opts.cabin || (state.cabins[typeId] ? { ...state.cabins[typeId] } : null),
     status: 'active',
   };
 }
@@ -3161,7 +3902,16 @@ function newGame(opts = {}) {
     stats: { totalPax: 0, totalRevenue: 0, totalProfit: 0, bestProfit: -Infinity, weeksPlayed: 0 },
     rivals: RIVAL_DEFS.map((r, i) => makeRival(r, i)),
     rivalSeats: Object.create(null),
-    logo: null,
+    nextRivalTurn: 0,
+    aptLevels: {},
+    aptOwner: {},
+    aptPriceMul: {},
+    aptPressure: {},
+    counters: opts.counters || { [(opts.hub || 'CTU')]: 2 },
+    aptBuilds: [],
+    builtAirports: [],
+    aptUpgrades: {},
+    logo: opts.logo || null,
     regionAds: {},
     allianceApplications: [],
     ipo: false,
@@ -3207,10 +3957,14 @@ function openRoute(state, aCode, bCode, typeId, freq, priceMul) {
   const dist = distance(a, b);
   if (dist > type.range) return { ok: false, msg: `超出 ${type.name} 的航程（${type.range} km）` };
 
-  const cost = openingCost(a, b, dist);
-  if (state.cash < cost) return { ok: false, msg: '现金不足，无法支付开航费用' };
+  const slots = slotCheck(state, aCode, bCode, clamp(Math.round(freq), 1, maxFlights(type, dist)));
+  if (!slots.ok) return { ok: false, msg: slots.msg };
 
-  state.cash -= cost;
+  const cost = openingCost(a, b, dist);
+  const total = cost + slots.cost;
+  if (state.cash < total) return { ok: false, msg: `现金不足（开航 ${fmtMoney(cost)} + 时刻 ${fmtMoney(slots.cost)}）` };
+
+  state.cash -= total;
   state.routes.push({
     id: uid(state), a: aCode, b: bCode, typeId,
     freq: clamp(Math.round(freq), 1, maxFlights(type, dist)),
@@ -3218,7 +3972,7 @@ function openRoute(state, aCode, bCode, typeId, freq, priceMul) {
     openedTurn: state.turn,
   });
   pushLog(state, 'info', '新航线开通',
-    `${a.city} ⇄ ${b.city}（${Math.round(dist)} km），投入 ${type.cn}，每周 ${freq} 班。`);
+    `${a.city} ⇄ ${b.city}（${Math.round(dist)} km），投入 ${type.cn}，每周 ${freq} 班，买下 ${freq * 2} 个机场时刻（${fmtMoney(slots.cost)}）。`);
   checkAchievements(state);
   return { ok: true, cost };
 }
@@ -3320,6 +4074,10 @@ function sellPlane(state, planeUid) {
   if (i < 0) return;
   const p = state.planes[i];
   const t = TYPE_BY_ID[p.typeId];
+  // 从执飞航线里摘掉，别留下悬空的 uid
+  for (const r of state.routes) {
+    if (Array.isArray(r.planes)) r.planes = r.planes.filter(x => x !== planeUid);
+  }
   if (p.leased) {
     state.planes.splice(i, 1);
     pushLog(state, 'info', '退租飞机', `${t.name} ${p.name} 已退还出租方。`);
@@ -3453,7 +4211,9 @@ function simulateAlliances(state) {
         members: [founder.id], createdYear: state.year,
       };
       // 顺手拉一两家中等规模的公司进来
-      const partners = cands.filter(r => r.id !== founder.id).slice(0, 1 + Math.floor(Math.random() * 2));
+      const taken = new Set();
+      for (const other of state.alliances) for (const id of other.members) taken.add(id);
+      const partners = cands.filter(r => r.id !== founder.id && !taken.has(r.id)).slice(0, 1 + Math.floor(Math.random() * 2));
       for (const p of partners) al.members.push(p.id);
       state.alliances.push(al);
       pushLog(state, 'info', founder.name + ' 创建联盟',
@@ -3470,10 +4230,27 @@ function simulateAlliances(state) {
     if (al.founder === 'me') continue;
     if (al.members.length >= 5) continue;
     if (Math.random() > 0.28) continue;
-    const cands = state.rivals.filter(r => !al.members.includes(r.id));
+    // 已经在别的联盟里的不再重复拉进来
+    const taken = new Set();
+    for (const other of state.alliances) for (const id of other.members) taken.add(id);
+    const cands = state.rivals.filter(r => !taken.has(r.id));
     if (!cands.length) continue;
     const pick = cands[Math.floor(Math.random() * cands.length)];
     al.members.push(pick.id);
+  }
+
+  // 兜底：一家航司只能在一个联盟里，重复的按先到先得踢掉
+  {
+    const seen = new Set();
+    for (const al of state.alliances) {
+      al.members = al.members.filter(id => {
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+    }
+    state.alliances = state.alliances.filter(al => al.members.length > 0);
+    if (state.alliance && !state.alliances.some(a => a.id === state.alliance)) state.alliance = null;
   }
 
   // AI 向玩家的联盟递交申请
@@ -3666,7 +4443,7 @@ function advanceTurn(state) {
     varCost *= (1 - lost * 0.55);
     pax *= (1 - lost);
   }
-  revenue += stakeInc + allyEcon.interline;
+  revenue += stakeInc + allyEcon.interline + airportFeeIncome(state);
 
   // 4) 固定成本（周口径 × 一回合的周数）
   const fleetFixed = state.planes
@@ -3725,7 +4502,14 @@ function advanceTurn(state) {
   state.stats.totalProfit += profit;
   if (profit > state.stats.bestProfit) state.stats.bestProfit = profit;
 
+  // 9.5) 机场建设：新建完工 + 扩建自动开工 + 扩建完工
+  finishBuilds(state);
+  checkAirportPressure(state);
+  autoUpgradeAirports(state);
+  checkAirportUpgrades(state);
+
   // 10) 对手行动 / 联盟动态
+  maybeSpawnRivals(state);
   simulateRivals(state);
   simulateAlliances(state);
 
@@ -3757,6 +4541,7 @@ function advanceTurn(state) {
     turn: turnIdx, year: doneYear, month: doneMonth,
     revenue, varCost, fixedTotal, fleetFixed, overhead: oh, interest, depreciation,
     marketingCost: mk.cost, marketingRep: mk.rep, marketingDemand: mk.demand, dividend,
+    airportFee: airportFeeIncome(state),
     allyFee: allyEcon.fee, allyInterline: allyEcon.interline, allyMembers: allyEcon.memberCount,
     scrapped: scrapped.length,
     paxRevenue: net.revenue,
@@ -3817,14 +4602,24 @@ function reputationTerms(state, net, capacityFactor) {
   else if (net.load < 0.35 && state.routes.length > 0) { loadTerm = -0.25; loadHint = '客座率 < 35%，飞机在空转'; }
   push('客座率', loadTerm, loadHint);
 
-  push('客舱服务', serviceRepEffect(state) * 0.9, '服务等级越高加分越多，经济舱权重最大');
+  // —— 满意度三项：直接作为口碑的加减分项 ——
+  const comfort = comfortScore(state);
+  push('机队舒适度', (comfort - 52) * 0.012,
+    `${comfort >= 75 ? '机龄新、客舱服务好' : comfort >= 50 ? '中规中矩' : '机队偏老或客舱服务偏低'}（${comfort.toFixed(0)} 分）`);
 
-  if (n > 0) {
-    const oldRatio = state.planes.filter(p => p.age > 14).length / n;
-    push('老旧飞机', -oldRatio * 1.55, `${(oldRatio * 100).toFixed(0)}% 的飞机机龄超过 14 年`);
-    const avgAge = state.planes.reduce((s, p) => s + p.age, 0) / n;
-    if (avgAge < 6) push('机队年轻', 0.35, `平均机龄 ${avgAge.toFixed(1)} 年`);
-  }
+  const continents = [...new Set(state.routes.flatMap(r => [APT_BY_CODE[r.a].continent, APT_BY_CODE[r.b].continent]))];
+  const aware = continents.length
+    ? continents.reduce((s2, ct) => s2 + awarenessScore(state, ct), 0) / continents.length
+    : awarenessScore(state, '亚洲');
+  push('本洲知名度', (aware - 40) * 0.006,
+    `${continents.length ? continents.slice(0, 2).join('/') : '还没开航线'} ${aware.toFixed(0)} 分（航线越密、区域广告越高越好）`);
+
+  const counterCodes = [...new Set(state.routes.flatMap(r => [r.a, r.b]))];
+  const counterAvg = counterCodes.length
+    ? counterCodes.reduce((s2, c2) => s2 + counterScore(state, c2), 0) / counterCodes.length : 60;
+  const shortAirports = counterCodes.filter(c2 => counterScore(state, c2) < 70).length;
+  push('机场柜台', (counterAvg - 60) * 0.010,
+    shortAirports ? `${shortAirports} 个机场柜台不够（平均 ${counterAvg.toFixed(0)} 分）` : `柜台充足（${counterAvg.toFixed(0)} 分）`);
 
   if (capacityFactor < 0.9) push('运力中断', -0.8, '罢工 / 台风导致航班大幅削减');
 
@@ -3832,10 +4627,6 @@ function reputationTerms(state, net, capacityFactor) {
     ? state.routes.reduce((s, r) => s + r.priceMul, 0) / state.routes.length : 1;
   if (avgPrice > 1.2) push('高价策略', -0.2, `平均票价 ${(avgPrice * 100).toFixed(0)}%，乘客觉得贵`);
   if (avgPrice < 0.85) push('低价策略', 0.08, `平均票价 ${(avgPrice * 100).toFixed(0)}%，性价比高`);
-
-  const adRep = regionAdRep(state);
-  const adsOn = REGIONS.filter(r => regionLevel(state, r) > 0).length;
-  push('区域广告', adRep, adsOn ? `${adsOn} 个区域在投放，平均形象 ${regionImageAvg(state).toFixed(1)}` : '');
 
   push('事件影响', sumMod(state, 'rep') / 8, '正在生效的外部事件');
 
@@ -4068,6 +4859,27 @@ function repairState(s) {
     if (!REGIONS.includes(k)) { delete s.regionAds[k]; continue; }
     s.regionAds[k] = clamp(Math.round(s.regionAds[k]), 0, REGION_AD_MAX);
   }
+  if (typeof s.nextRivalTurn !== 'number') s.nextRivalTurn = 0;
+  for (const r of s.routes || []) {
+    if (!Array.isArray(r.planes)) r.planes = [];
+    r.planes = r.planes.filter(uid => (s.planes || []).some(p => p.uid === uid));
+  }
+  for (const p of s.planes || []) {
+    if (!p.cabin || typeof p.cabin !== 'object') {
+      p.cabin = (s.cabins && s.cabins[p.typeId]) ? { ...s.cabins[p.typeId] } : null;
+    }
+  }
+  if (!s.aptLevels || typeof s.aptLevels !== 'object') s.aptLevels = {};
+  if (!s.aptUpgrades || typeof s.aptUpgrades !== 'object') s.aptUpgrades = {};
+  if (!s.aptOwner || typeof s.aptOwner !== 'object') s.aptOwner = {};
+  if (!s.aptPriceMul || typeof s.aptPriceMul !== 'object') s.aptPriceMul = {};
+  if (!s.aptPressure || typeof s.aptPressure !== 'object') s.aptPressure = {};
+  if (!s.counters || typeof s.counters !== 'object') s.counters = {};
+  if (!Array.isArray(s.aptBuilds)) s.aptBuilds = [];
+  if (!Array.isArray(s.builtAirports)) s.builtAirports = [];
+  for (const spec of s.builtAirports) registerAirport(spec);
+  for (const k of Object.keys(s.aptOwner)) if (!APT_BY_CODE[k]) delete s.aptOwner[k];
+  for (const k of Object.keys(s.aptUpgrades)) if (!APT_BY_CODE[k]) delete s.aptUpgrades[k];
   s.ipo = !!s.ipo;
   if (s.ipo && typeof s.ipoDividend !== 'number') s.ipoDividend = Math.round((s.ipoRaise || 0) * IPO_DIVIDEND);
   s.gameOver = !!s.gameOver;
@@ -4336,16 +5148,9 @@ function drawPlaceLabels(ctx, items, bounds) {
   }
 }
 
-/* 判断某个机场要不要显示名字 */
-function shouldLabel(a, ctxObj) {
-  const { routeApts, hubs, zoom, onlyMine, focusSet } = ctxObj;
-  if (hubs.has(a.code)) return true;
-  if (routeApts.has(a.code)) return true;
-  if (onlyMine) return false;
-  if (focusSet && focusSet.size) return focusSet.has(a.code);
-  if (zoom >= 1.7) return a.market >= 30;
-  if (zoom >= 1.25) return a.market >= 55;
-  return a.market >= 78;
+/* 所有机场都显示名字——靠碰撞避让保证不糊成一团 */
+function shouldLabel() {
+  return true;
 }
 
 /* ---------------- 3D 球体 ---------------- */
@@ -4624,12 +5429,13 @@ function drawGlobe(canvas, state, opts = {}) {
     const isHover = opts.hoverApt === a.code;
     const isPick = pickA === a.code;
 
-    // 无关机场：只留一个微弱的小点，保持地图的完整感
+    // 无关机场：点变小、颜色变淡，但名字照样显示
     if (offFocus && !isHover) {
       ctx.beginPath();
       ctx.arc(x, y, 1.6, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(110,160,200,0.30)';
       ctx.fill();
+      placeLabels.push({ x, y, text: a.city, m: a.market, color: 'rgba(150,178,202,.62)' });
       continue;
     }
     if (shouldLabel(a, { routeApts, hubs, zoom: cam.zoom, onlyMine: opts.onlyMine, focusSet })) {
@@ -4855,12 +5661,13 @@ function drawMap(canvas, state, opts = {}) {
     const isHub = hubs.has(a.code);
     const isHovered = hoverApt === a.code;
 
-    // 无关机场：压成一个小点，但不隐藏
+    // 无关机场：点变小、颜色变淡，但名字照样显示
     if (focus && !focusSet.has(a.code) && !isHovered) {
       ctx.beginPath();
       ctx.arc(x, y, 1.6, 0, Math.PI * 2);
       ctx.fillStyle = 'rgba(110,160,200,0.30)';
       ctx.fill();
+      placeLabels.push({ x, y, text: a.city, m: a.market, color: 'rgba(150,178,202,.62)' });
       continue;
     }
 
@@ -5091,11 +5898,11 @@ function render() {
   $$('#sidebar .nav-btn[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === UI.tab));
   const main = $('#main');
   const scroll = main.scrollTop;
-  const map = { map: renderMap, marketing: renderMarketing, dash: renderDash, routes: renderRoutes, fleet: renderFleet, network: renderNetwork, finance: renderFinance, log: renderLog };
+  const map = { airports: renderAirports, marketing: renderMarketing, dash: renderDash, routes: renderRoutes, fleet: renderFleet, network: renderNetwork, finance: renderFinance, log: renderLog };
   try {
     main.innerHTML = (map[UI.tab] || renderDash)();
     bindTab();
-    if (UI.tab === 'dash' || UI.tab === 'map') scheduleMapDraw();
+    if (UI.tab === 'dash') scheduleMapDraw();
   } catch (e) {
     console.error('[render]', e);
     main.innerHTML = `<div class="panel" style="margin:20px;padding:26px;text-align:center">
@@ -5116,7 +5923,7 @@ function render() {
 }
 
 function bindTab() {
-  const fns = { dash: bindDash, routes: bindRoutes, map: bindMap, marketing: bindMarketing, fleet: bindFleet, network: bindNetwork, finance: bindFinance, log: bindLog };
+  const fns = { airports: bindAirports, dash: bindDash, routes: bindRoutes, marketing: bindMarketing, fleet: bindFleet, network: bindNetwork, finance: bindFinance, log: bindLog };
   (fns[UI.tab] || (() => {}))();
 }
 
@@ -5137,7 +5944,6 @@ function drawMapNow() {
     hoverApt: UI.hoverApt,
     pickA: UI.pickA,
     cam: UI.cam,
-    tall: UI.tab === 'map',
   };
   if (UI.mapMode === 'globe') return drawGlobe(cv, S, opts);
   else return drawMap(cv, S, opts);
@@ -5370,6 +6176,51 @@ function kpi(k, v, sub, cls) {
   </div>`;
 }
 
+/* 口碑 · 满意度合并面板 */
+function satisfactionPanelBody() {
+  const net = networkSummary(S);
+  const terms = reputationTerms(S, net, 1);
+  const drift = terms.filter(t => t.label !== '均值回归').reduce((s, t) => s + t.value, 0);
+  const steady = clamp(52 + drift / 0.06, 0, 100);
+  const rep = S.reputation;
+
+  const c = comfortScore(S);
+  const continents = [...new Set(S.routes.flatMap(r => [APT_BY_CODE[r.a].continent, APT_BY_CODE[r.b].continent]))];
+  const aw = continents.length
+    ? continents.reduce((s, ct) => s + awarenessScore(S, ct), 0) / continents.length
+    : awarenessScore(S, '亚洲');
+  const codes = [...new Set(S.routes.flatMap(r => [r.a, r.b]))];
+  const cs = codes.length ? codes.reduce((s, c2) => s + counterScore(S, c2), 0) / codes.length : 60;
+
+  const bar = (label, v, hint) => `<div style="margin-bottom:7px">
+    <div style="display:flex;justify-content:space-between;font-size:11px;margin-bottom:2px">
+      <span style="color:var(--text-2)">${label}</span>
+      <span class="mono" style="color:${v > 75 ? 'var(--green)' : v > 50 ? 'var(--amber)' : 'var(--red)'}">${v.toFixed(0)}</span>
+    </div>
+    <div class="bar ${v > 75 ? 'g' : v > 50 ? 'a' : 'r'}" style="height:4px"><i style="width:${v}%"></i></div>
+  </div>`;
+
+  return `<div style="display:flex;align-items:baseline;gap:10px;margin-bottom:10px">
+      <span class="mono" style="font-size:30px;font-weight:700;color:var(--cyan);line-height:1">${rep.toFixed(0)}</span>
+      <span style="font-size:11px;color:var(--dim)">/ 100</span>
+      <span style="margin-left:auto;font-size:11px;color:${drift >= 0 ? 'var(--green)' : 'var(--red)'}">
+        本月 ${drift >= 0 ? '+' : ''}${drift.toFixed(2)}
+      </span>
+    </div>
+    <div style="font-size:10px;color:var(--dim);letter-spacing:1.2px;text-transform:uppercase;margin-bottom:6px">三个来源</div>
+    ${bar('机队舒适度', c)}
+    ${bar('本洲知名度', aw)}
+    ${bar('机场柜台', cs)}
+    <div style="display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);
+         padding-top:7px;margin-top:2px;border-top:1px solid var(--line)">
+      <span>稳态口碑</span><span class="mono">${steady.toFixed(0)}</span>
+    </div>
+    <div style="font-size:10px;color:var(--dim);margin-top:4px;line-height:1.5">
+      口碑直接决定需求系数（当前 ×${reputationDemandMult(rep).toFixed(2)}）。
+      三项满意度是口碑的加减分来源，不再单独算需求。
+    </div>`;
+}
+
 function renderDash() {
   const nw = netWorth(S);
   const last = S.lastReport;
@@ -5439,6 +6290,7 @@ function renderDash() {
       </div>
       <div class="map-wrap">
         <canvas id="map"></canvas>
+        ${UI.pickA ? `<button class="map-enter" id="btn-enter-airport">进入 ${APT_BY_CODE[UI.pickA] ? APT_BY_CODE[UI.pickA].city : ''} 机场 →</button>` : ''}
         ${UI.pickA ? `<div class="map-focus">${focusBarHtml(UI.pickA)}</div>` : ''}
         <div class="map-legend">
           <span><i style="background:#35dcff"></i>枢纽</span>
@@ -5464,6 +6316,11 @@ function renderDash() {
             <div class="ledger-row total"><span class="lbl">净利润</span><span class="amt ${last.profit >= 0 ? 'up' : 'down'}">${fmtMoney(last.profit)}</span></div>
           </div>` : `<div class="empty" style="padding:22px 10px">还没有运营数据<br>开通航线并推进一个月后查看</div>`}
         </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span>口碑 · 满意度</span><span class="sub">满意度是口碑的来源</span></div>
+        <div class="panel-body" style="padding:11px 14px">${satisfactionPanelBody()}</div>
       </div>
 
       <div class="panel">
@@ -5534,9 +6391,6 @@ function bindDash() {
 }
 
 /* 地图页单独一个界面，绑定逻辑与总览页共用 */
-function bindMap() {
-  bindMapControls();
-}
 
 function bindMapControls() {
   const tog = $('#btn-toggle-rivals');
@@ -5545,6 +6399,9 @@ function bindMapControls() {
 
   const onlyBtn = $('#btn-only-mine');
   if (onlyBtn) onlyBtn.onclick = () => { UI.onlyMine = !UI.onlyMine; render(); };
+
+  const enterBtn = $('#btn-enter-airport');
+  if (enterBtn) enterBtn.onclick = () => { if (UI.pickA) openAirportModal(UI.pickA); };
 
   const clearFocus = $('#btn-clear-focus');
   if (clearFocus) clearFocus.onclick = () => { UI.pickA = null; render(); };
@@ -5595,7 +6452,7 @@ function bindMapControls() {
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
     const f = e.deltaY > 0 ? 0.9 : 1.1;
-    UI.cam.zoom = Math.max(0.75, Math.min(3.2, UI.cam.zoom * f));
+    UI.cam.zoom = Math.max(0.75, Math.min(MAP_ZOOM_MAX, UI.cam.zoom * f));
     drawMapNow();
   }, { passive: false });
 
@@ -5690,7 +6547,7 @@ function bindMapControls() {
       const [a, b] = e.touches;
       const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
       if (pinchDist > 0 && d > 0) {
-        UI.cam.zoom = Math.max(0.75, Math.min(3.2, UI.cam.zoom * (d / pinchDist)));
+        UI.cam.zoom = Math.max(0.75, Math.min(MAP_ZOOM_MAX, UI.cam.zoom * (d / pinchDist)));
         drawMapNow();
       }
       pinchDist = d;
@@ -5740,31 +6597,56 @@ function focusBarHtml(code) {
   const a = APT_BY_CODE[code];
   if (!a) return '';
   const { mine, rivals } = focusSummary(code);
+  const sl = slotInfo(S, code);
+  const occColor = sl.occ > 0.92 ? 'var(--red)' : sl.occ > 0.7 ? 'var(--amber)' : 'var(--cyan)';
   return `<span class="mf-dot"></span>
     <b>${esc(a.city)}</b><span class="mf-code">${a.code}</span>
     <span class="mf-count">我的 ${mine} 条</span>
     <span class="mf-count" style="color:#ff9a6b">对手 ${rivals} 条</span>
+    <span class="mf-count" style="color:${occColor}" title="机场时刻 ${sl.used}/${sl.cap}">时刻 ${sl.used}/${sl.cap}（Lv.${sl.level}）</span>
+    ${sl.upgrading ? `<span class="mf-hint" style="color:var(--amber)">改造中 还需 ${sl.upgrading.monthsLeft} 月</span>` : ''}
     <span class="mf-hint">再点一个城市即可开通新航线</span>
     <button class="btn sm ghost" id="btn-clear-focus" style="height:22px;padding:0 8px;font-size:11px">✕ 清除</button>`;
 }
 function syncFocusUI() {
   const wrap = document.querySelector('.map-wrap, .map-page-wrap');
-  if (wrap) {
-    let bar = wrap.querySelector('.map-focus');
-    if (!UI.pickA) {
-      if (bar) bar.remove();
-    } else {
-      if (!bar) {
-        bar = document.createElement('div');
-        bar.className = 'map-focus';
-        wrap.appendChild(bar);
-      }
-      bar.innerHTML = focusBarHtml(UI.pickA);
-      const clr = bar.querySelector('#btn-clear-focus');
-      if (clr) clr.onclick = () => { UI.pickA = null; syncFocusUI(); };
-    }
+  if (!wrap) return;
+
+  // 聚焦条
+  let bar = wrap.querySelector('.map-focus');
+  if (!UI.pickA) {
+    if (bar) bar.remove();
+  } else if (bar) {
+    bar.innerHTML = focusBarHtml(UI.pickA);
+    bindFocusBar();
+  } else {
+    bar = document.createElement('div');
+    bar.className = 'map-focus';
+    bar.innerHTML = focusBarHtml(UI.pickA);
+    wrap.appendChild(bar);
+    bindFocusBar();
   }
-  drawMapNow();
+
+  // 右上角「进入机场」按钮：不存在就现造一个，保证每次点城市都有
+  let btn = wrap.querySelector('#btn-enter-airport');
+  if (UI.pickA) {
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.className = 'map-enter';
+      btn.id = 'btn-enter-airport';
+      wrap.appendChild(btn);
+    }
+    const apt = APT_BY_CODE[UI.pickA];
+    btn.textContent = `进入 ${apt ? apt.city : ''} 机场 →`;
+    btn.style.display = '';
+    btn.onclick = () => { if (UI.pickA) openAirportModal(UI.pickA); };
+  } else if (btn) {
+    btn.style.display = 'none';
+  }
+}
+function bindFocusBar() {
+  const clr = document.getElementById('btn-clear-focus');
+  if (clr) clr.onclick = () => { UI.pickA = null; syncFocusUI(); drawMapNow(); };
 }
 
 
@@ -5780,49 +6662,375 @@ function syncFocusUI() {
 
 
 
+/* ---------------- 机场详情页 ---------------- */
+
+function openAirportModal(code) {
+  const apt = APT_BY_CODE[code];
+  if (!apt) return;
+  const info = slotInfo(S, code);
+  const owner = aptOwnerLabel(S, code);
+  const myRoutes = S.routes.filter(r => r.a === code || r.b === code);
+  const myDepart = departuresAt(S, code);
+  const rivalRoutes = rivalRouteList(S).filter(r => r.a === code || r.b === code);
+  const rivalsHere = new Map();
+  for (const rr of rivalRoutes) {
+    const r = S.rivals.find(x => x.id === rr.rivalId);
+    if (r) rivalsHere.set(r.name, (rivalsHere.get(r.name) || 0) + 1);
+  }
+  const counterHave = (S.counters && S.counters[code]) || 0;
+  const counterNeedN = counterNeed(S, code);
+  const cs = counterScore(S, code);
+  const priceMul = slotPriceMul(S, code);
+  const isMine = owner.kind === 'me';
+  const pressure = (S.aptPressure && S.aptPressure[code]) || 0;
+
+  const routeRows = myRoutes.slice(0, 8).map(r => {
+    const other = APT_BY_CODE[r.a === code ? r.b : r.a];
+    const st = routeStats(S, r);
+    return `<div class="ledger-row">
+      <span class="lbl">${esc(other.city)} <span class="code" style="font-size:10px">${other.code}</span></span>
+      <span class="amt" style="font-size:11.5px">
+        <span style="color:var(--dim)">${r.freq} 班/周 · </span>
+        <span class="${st.profit >= 0 ? 'up' : 'down'}">${fmtMoneyRaw(st.profit)}/月</span>
+      </span>
+    </div>`;
+  }).join('') || '<div class="empty" style="padding:16px">你在这个机场还没有航线</div>';
+
+  const facCards = FACILITIES.map(f => {
+    const built = (S.facilities[code] || []).includes(f.id);
+    const cost = facilityCost(apt, f.id);
+    const can = S.cash >= cost;
+    return `<div style="padding:10px 12px;border:1px solid var(--line);border-radius:8px;
+        background:${built ? 'rgba(35,224,141,.06)' : 'rgba(255,255,255,.02)'}">
+      <div style="display:flex;align-items:center;gap:7px;margin-bottom:5px">
+        <span style="font-size:15px">${f.icon}</span>
+        <b style="font-size:12.5px">${f.name}</b>
+        ${built ? '<span class="tag t-green" style="margin-left:auto">已建成</span>'
+          : `<span class="mono" style="margin-left:auto;font-size:11px;color:${can ? 'var(--cyan)' : 'var(--red)'}">${fmtMoneyRaw(cost)}</span>`}
+      </div>
+      <div style="font-size:10.5px;color:var(--dim);line-height:1.5;min-height:30px">${f.desc}</div>
+      ${built ? '' : `<button class="btn sm ${can ? '' : ''} apt-fac" data-code="${code}" data-fac="${f.id}"
+        ${can ? '' : 'disabled'} style="width:100%;margin-top:7px;font-size:11px">建设</button>`}
+    </div>`;
+  }).join('');
+
+  const counterBuy = `<span style="display:inline-flex;align-items:center;gap:5px">
+    <button class="btn sm ghost apt-modal-counter" data-code="${code}" data-d="-1" ${counterHave <= 0 ? 'disabled' : ''}
+      style="font-size:11px;padding:0 8px" title="撤掉 1 个柜台（退回 60%）">−1</button>
+    <span style="font-size:11px;color:var(--dim)">柜台 ${counterHave}/${counterNeedN}</span>
+    <button class="btn sm apt-modal-counter" data-code="${code}" data-d="1"
+      style="font-size:11px;padding:0 8px">+1 · ${fmtMoneyRaw(counterPrice(S, code))}</button>
+  </span>`;
+
+  openModal(`
+    <div class="modal-head">
+      <div class="modal-title">
+        <span style="display:inline-flex;align-items:center;gap:8px">
+          <span class="code" style="font-size:13px">${apt.code}</span>
+          <span>${esc(apt.city)} 机场</span>
+          <span class="tag ${info.level >= 6 ? 't-violet' : 't-cyan'}">Lv.${info.level} ${info.levelName}</span>
+          <span class="tag ${owner.kind === 'me' ? 't-green' : owner.kind === 'ai' ? 't-red' : 't-dim'}">${esc(owner.name)}</span>
+        </span>
+        <small>${esc(apt.country)} · ${apt.continent} · 市场规模 ${apt.market}</small>
+      </div>
+      <button class="modal-x" data-close>✕</button>
+    </div>
+    <div class="modal-body">
+      <div class="grid g-4" style="margin-bottom:12px">
+        ${kpi('时刻', `${info.used} / ${info.cap}`, `剩余 ${info.free} · 占用 ${(info.occ * 100).toFixed(0)}%`, info.occ > 0.92 ? 'k-red' : info.occ > 0.7 ? 'k-amber' : 'k-green')}
+        ${kpi('我的航线', `${myRoutes.length} 条`, `每周 ${myDepart} 个离港班次`, 'k-cyan')}
+        ${kpi('对手航线', `${rivalRoutes.length} 条`, rivalsHere.size ? [...rivalsHere.keys()].slice(0, 2).join('、') : '没有对手直飞', 'k-amber')}
+        ${kpi('柜台满意度', cs.toFixed(0), `${counterHave} / 需要 ${counterNeedN} 个`, cs > 85 ? 'k-green' : cs > 60 ? 'k-amber' : 'k-red')}
+      </div>
+
+      <div class="panel" style="margin-bottom:12px">
+        <div class="panel-head"><span>时刻占用</span><span class="sub">${info.upgrading ? `改造中 · 还需 ${info.upgrading.monthsLeft} 个月` : (info.maxLevel ? '已满级' : '满了谁都开不了新航线')}</span></div>
+        <div class="panel-body" style="padding:12px 14px">
+          <div class="bar ${info.occ > 0.92 ? 'r' : info.occ > 0.7 ? 'a' : 'g'}" style="height:8px"><i style="width:${info.occ * 100}%"></i></div>
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--dim);margin-top:6px">
+            <span>已用 ${info.used} 个时刻</span><span>容量 ${info.cap} 个</span>
+          </div>
+          ${pressure ? `<div class="notice bad" style="margin-top:9px">⚠ 你是这里的主人，但时刻已经满了 —— 再不扩建，${Math.max(0, APT_PRESSURE_MONTHS - pressure)} 个月后会被政府收回。</div>` : ''}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:11px;align-items:center">
+            ${info.upgrading || info.maxLevel ? ''
+              : (() => {
+                  const c = canUpgradeAirport(S, code);
+                  return c.ok
+                    ? `<button class="btn sm apt-modal-upgrade" data-code="${code}">扩建到 Lv.${c.to} · ${fmtMoney(c.cost)}</button>`
+                    : `<button class="btn sm ghost" disabled title="${esc(c.msg)}">扩建</button>`;
+                })()}
+            ${owner.kind !== 'me' ? (() => {
+                const c = canBuyAirport(S, code);
+                const label = owner.kind === 'ai' ? `从 ${esc(owner.name)} 购买` : '收购机场';
+                return c.ok
+                  ? `<button class="btn sm apt-modal-buy" data-code="${code}">${label} · ${fmtMoney(c.price)}</button>`
+                  : `<button class="btn sm ghost" disabled title="${esc(c.msg)}">${label}</button>`;
+              })() : ''}
+            ${counterBuy}
+            ${isMine ? `<span style="display:inline-flex;align-items:center;gap:6px;margin-left:auto">
+              <span style="font-size:11px;color:var(--dim)">时刻定价</span>
+              <button class="btn sm ghost apt-price" data-code="${code}" data-d="-1" style="height:24px;width:24px;padding:0">−</button>
+              <b class="mono" style="font-size:12px;color:var(--cyan)">×${priceMul.toFixed(2)}</b>
+              <button class="btn sm ghost apt-price" data-code="${code}" data-d="1" style="height:24px;width:24px;padding:0">＋</button>
+            </span>` : ''}
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="panel">
+          <div class="panel-head"><span>我在这里的航线</span><span class="sub">${myRoutes.length} 条</span></div>
+          <div class="panel-body" style="padding:6px 12px 10px"><div class="ledger">${routeRows}</div></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><span>机场设施</span><span class="sub">一次性投资</span></div>
+          <div class="panel-body" style="padding:10px 12px"><div class="grid" style="gap:8px">${facCards}</div></div>
+        </div>
+      </div>
+    </div>
+    <div class="modal-foot">
+      <button class="btn ghost" data-close>关闭</button>
+    </div>`, { wide: true });
+
+  $$('#modal-root .apt-fac').forEach(b => {
+    b.onclick = () => {
+      const r = buildFacility(S, b.dataset.code, b.dataset.fac);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast('设施已建成', 'ok');
+      closeModal(); openAirportModal(b.dataset.code); render();
+    };
+  });
+  $$('#modal-root .apt-modal-upgrade').forEach(b => {
+    b.onclick = () => {
+      const r = startAirportUpgrade(S, b.dataset.code);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast(`扩建开工，${r.months} 个月后完工`, 'ok');
+      closeModal(); openAirportModal(b.dataset.code); render();
+    };
+  });
+  $$('#modal-root .apt-modal-buy').forEach(b => {
+    b.onclick = () => {
+      const r = buyAirport(S, b.dataset.code);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast('机场已收购', 'ok');
+      closeModal(); openAirportModal(b.dataset.code); render();
+    };
+  });
+  $$('#modal-root .apt-modal-counter').forEach(b => {
+    b.onclick = () => {
+      const d = Number(b.dataset.d || 1);
+      const r = d > 0 ? buyCounters(S, b.dataset.code, 1) : sellCounters(S, b.dataset.code, 1);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast(d > 0 ? '柜台 +1' : `柜台 -1，退回 ${fmtMoney(r.refund)}`, d > 0 ? 'ok' : 'info');
+      closeModal(); openAirportModal(b.dataset.code); render();
+    };
+  });
+  $$('#modal-root .apt-price').forEach(b => {
+    b.onclick = () => {
+      const cur = slotPriceMul(S, b.dataset.code);
+      setSlotPriceMul(S, b.dataset.code, cur + Number(b.dataset.d) * 0.1);
+      closeModal(); openAirportModal(b.dataset.code); render();
+    };
+  });
+}
+
 /* ---------------- 世界地图页 ---------------- */
 
-function renderMap() {
-  const fleetN = S.planes.length;
-  const routeN = S.routes.length;
-  const hubN = S.hubs.length;
-  const rivalN = rivalRouteList(S).length;
-  const net = networkSummary(S);
-  UI._mapStats = net.rows.map(r => r.s);
-  UI._rivalRoutes = rivalRouteList(S);
+
+/* ---------------- 机场页面 ---------------- */
+
+function renderAirports() {
+  const mine = new Set([...(S.hubs || [])]);
+  for (const r of S.routes) { mine.add(r.a); mine.add(r.b); }
+  for (const [code, o] of Object.entries(S.aptOwner || {})) if (o === 'me') mine.add(code);
+
+  const all = S.airportsFilter === 'all';
+  let list = AIRPORTS.filter(a => all || mine.has(a.code)).map(a => {
+    const info = slotInfo(S, a.code);
+    return { apt: a, info, owner: aptOwnerLabel(S, a.code), depart: departuresAt(S, a.code) };
+  });
+
+  const sortKey = UI.aptSort || 'occ';
+  list.sort((x, y) => {
+    if (sortKey === 'occ') return y.info.occ - x.info.occ;
+    if (sortKey === 'market') return y.apt.market - x.apt.market;
+    if (sortKey === 'level') return y.info.level - x.info.level || y.info.occ - x.info.occ;
+    if (sortKey === 'mine') return (y.owner.kind === 'me' ? 1 : 0) - (x.owner.kind === 'me' ? 1 : 0) || y.info.occ - x.info.occ;
+    return 0;
+  });
+  const q = (UI.aptSearch || '').trim().toLowerCase();
+  if (q) list = list.filter(x => x.apt.code.toLowerCase().includes(q) || x.apt.city.includes(q) || x.apt.country.includes(q));
+
+  const owned = AIRPORTS.filter(a => airportOwner(S, a.code) === 'me');
+  const totalSlots = AIRPORTS.reduce((s, a) => s + (airportOwner(S, a.code) === 'me' ? slotInfo(S, a.code).cap : 0), 0);
+  const feeIncome = airportFeeIncome(S);
+
+  const rows = list.slice(0, 140).map(({ apt, info, owner }) => {
+    const buy = (() => {
+      if (owner.kind === 'me') return '';
+      const c = canBuyAirport(S, apt.code);
+      const label = owner.kind === 'ai' ? '购买' : '收购';
+      if (!c.ok) return `<button class="btn sm ghost" disabled style="height:22px;padding:0 7px;font-size:10.5px" title="${esc(c.msg)}">${label}</button>`;
+      return `<button class="btn sm apt-buy" data-code="${apt.code}" style="height:22px;padding:0 7px;font-size:10.5px">${label} ${fmtMoneyRaw(c.price)}</button>`;
+    })();
+    const upg = (() => {
+      if (info.maxLevel) return '<span style="font-size:10px;color:var(--dim)">满级</span>';
+      if (info.upgrading) return `<span style="font-size:10px;color:var(--amber)">改造 ${info.upgrading.monthsLeft}月</span>`;
+      const c = canUpgradeAirport(S, apt.code);
+      if (!c.ok) return `<button class="btn sm ghost" disabled style="height:22px;padding:0 7px;font-size:10.5px" title="${esc(c.msg)}">扩建</button>`;
+      return `<button class="btn sm apt-upg" data-code="${apt.code}" style="height:22px;padding:0 7px;font-size:10.5px">扩建 ${fmtMoneyRaw(c.cost)}</button>`;
+    })();
+    const ownerCls = owner.kind === 'me' ? 't-green' : owner.kind === 'ai' ? 't-red' : 't-dim';
+    const cnt = (S.counters && S.counters[apt.code]) || 0;
+    const need = counterNeed(S, apt.code);
+    const cs = counterScore(S, apt.code);
+    const pressure = (S.aptPressure && S.aptPressure[apt.code]) || 0;
+
+    return `<tr class="apt-row" data-code="${apt.code}" style="cursor:pointer">
+      <td>
+        <div style="display:flex;align-items:center;gap:7px">
+          <span class="code" style="font-size:10.5px">${apt.code}</span>
+          <b style="font-size:12.5px">${esc(apt.city)}</b>
+          <span class="city-sub">${esc(apt.country)}</span>
+        </div>
+      </td>
+      <td><span class="tag ${info.level >= 6 ? 't-violet' : 't-dim'}">Lv.${info.level} ${info.levelName}</span></td>
+      <td><span class="tag ${ownerCls}">${esc(owner.name)}</span></td>
+      <td style="min-width:150px">
+        <div style="display:flex;align-items:center;gap:8px">
+          <div class="bar ${info.occ > 0.92 ? 'r' : info.occ > 0.7 ? 'a' : 'g'}" style="flex:1;height:4px"><i style="width:${info.occ * 100}%"></i></div>
+          <span class="mono" style="font-size:10.5px;color:${info.occ > 0.92 ? 'var(--red)' : 'var(--dim)'};white-space:nowrap">${info.used}/${info.cap}</span>
+        </div>
+        ${pressure ? `<div style="font-size:9.5px;color:var(--red);margin-top:2px">⚠ ${Math.max(0, APT_PRESSURE_MONTHS - pressure)} 月后被收回</div>` : ''}
+      </td>
+      <td>
+        <div style="display:flex;align-items:center;gap:5px">
+          <button class="btn sm ghost apt-cnt" data-code="${apt.code}" data-d="-1" ${cnt <= 0 ? 'disabled' : ''}
+            style="height:20px;width:20px;padding:0;font-size:12px;line-height:1" title="撤掉 1 个柜台（退回 60%）">−</button>
+          <span class="mono" style="font-size:11px;min-width:38px;text-align:center;color:${cs > 85 ? 'var(--green)' : cs > 60 ? 'var(--amber)' : 'var(--red)'}">${cnt}/${need}</span>
+          <button class="btn sm apt-cnt" data-code="${apt.code}" data-d="1"
+            style="height:20px;width:20px;padding:0;font-size:12px;line-height:1" title="新增 1 个柜台 · ${fmtMoneyRaw(counterPrice(S, apt.code))}">＋</button>
+        </div>
+      </td>
+      <td>
+        ${owner.kind === 'me'
+          ? `<span style="display:inline-flex;align-items:center;gap:4px">
+               <button class="btn sm ghost apt-price" data-code="${apt.code}" data-d="-1" style="height:20px;width:20px;padding:0;font-size:11px">−</button>
+               <b class="mono" style="font-size:10.5px;color:var(--cyan)">×${slotPriceMul(S, apt.code).toFixed(2)}</b>
+               <button class="btn sm ghost apt-price" data-code="${apt.code}" data-d="1" style="height:20px;width:20px;padding:0;font-size:11px">＋</button>
+             </span>`
+          : `<span class="mono" style="font-size:10.5px;color:var(--dim)">×${slotPriceMul(S, apt.code).toFixed(2)}</span>`}
+      </td>
+      <td style="text-align:right;white-space:nowrap">
+        <div style="display:flex;gap:5px;justify-content:flex-end">${buy}${upg}</div>
+      </td>
+    </tr>`;
+  }).join('');
 
   return `
   <div class="page-head">
-    <div class="page-title">世界地图 <small>${routeN} 条航线 · ${hubN} 个枢纽</small></div>
+    <div class="page-title">机场 <small>${list.length} 座在列 · 自有 ${owned.length} 座</small></div>
     <div class="page-actions">
+      <div class="segmented" id="apt-scope">
+        <button data-scope="mine" class="${!all ? 'on' : ''}">我的航点</button>
+        <button data-scope="all" class="${all ? 'on' : ''}">全部机场</button>
+      </div>
+      <button class="btn primary" id="btn-build-airport">+ 新建机场</button>
     </div>
   </div>
 
-  <div class="map-page-wrap">
-    <canvas id="map"></canvas>
-    ${UI.pickA ? `<div class="map-focus">${focusBarHtml(UI.pickA)}</div>` : ''}
-    <div class="map-legend">
-      <span><i style="background:#35dcff"></i>枢纽</span>
-      <span><i style="background:#2ee296"></i>盈利航线</span>
-      <span><i style="background:#ff5c74"></i>亏损航线</span>
-      ${(UI.showRivals && !UI.onlyMine) ? '<span><i style="background:#ff7a45"></i>对手航线</span>' : ''}
-    </div>
-    <div class="map-overlay" id="map-tip"></div>
-    <div class="map-toolbar">
-      <button class="btn sm ${UI.onlyMine ? 'primary' : 'ghost'}" id="btn-only-mine">${UI.onlyMine ? '◉ 只看我的' : '○ 只看我的航线'}</button>
-      <button class="btn sm ghost" id="btn-map-mode">${UI.mapMode === 'globe' ? '🗺 平面图' : '🌐 3D 球体'}</button>
-      ${UI.onlyMine ? '' : `<button class="btn sm ghost" id="btn-toggle-rivals">${UI.showRivals ? '隐藏' : '显示'}对手航线</button>`}
-    </div>
-    <div class="map-stat">
-      <div><span>机队</span><b>${fleetN} 架</b></div>
-      <div><span>航线</span><b>${routeN} 条</b></div>
-      <div><span>对手航线</span><b>${rivalN} 条</b></div>
-    </div>
+  <div class="grid g-4" style="margin-bottom:12px">
+    ${kpi('自有机场', owned.length + ' 座', `合计 ${totalSlots} 个时刻`, 'k-green')}
+    ${kpi('机场使用费', fmtMoney(feeIncome) + '/月', '其他航司占用你机场的时刻', 'k-cyan')}
+    ${kpi('柜台', AIRPORTS.reduce((s, a) => s + ((S.counters && S.counters[a.code]) || 0), 0) + ' 个', '柜台不够会拖低口碑', 'k-violet')}
+    ${kpi('拥挤机场', list.filter(x => x.info.occ > 0.9).length + ' 座', '占用超 90% 的机场', 'k-amber')}
   </div>
 
-  <div class="notice info" style="margin-top:10px">
-    拖动旋转 · 滚轮缩放 · <b>点一个机场</b>只看它的航线，再点第二个直接开通新航线。
+  <div class="panel">
+    <div class="panel-head">
+      <span>机场时刻 / 柜台 / 产权</span>
+      <span class="sub" style="display:flex;align-items:center;gap:8px">
+        <input class="input" id="apt-search" placeholder="搜索城市/代码/国家…" value="${esc(UI.aptSearch || '')}"
+          style="height:26px;width:190px;font-size:11.5px">
+        <div class="segmented" id="apt-sort">
+          <button data-sort="occ" class="${sortKey === 'occ' ? 'on' : ''}">按拥挤</button>
+          <button data-sort="mine" class="${sortKey === 'mine' ? 'on' : ''}">按产权</button>
+          <button data-sort="level" class="${sortKey === 'level' ? 'on' : ''}">按等级</button>
+          <button data-sort="market" class="${sortKey === 'market' ? 'on' : ''}">按市场</button>
+        </div>
+      </span>
+    </div>
+    <div class="tbl-wrap" style="max-height:calc(100vh - 320px);overflow:auto">
+      <table class="tbl">
+        <thead><tr>
+          <th>机场</th><th>规模</th><th>产权</th><th>时刻占用</th><th>柜台</th><th>时刻定价</th><th style="text-align:right">操作</th>
+        </tr></thead>
+        <tbody>${rows || '<tr><td colspan="7"><div class="empty">没有匹配的机场</div></td></tr>'}</tbody>
+      </table>
+    </div>
   </div>`;
+}
+
+function bindAirports() {
+  $$('#apt-scope button').forEach(b => b.onclick = () => { S.airportsFilter = b.dataset.scope === 'all' ? 'all' : 'mine'; render(); });
+  $$('#apt-sort button').forEach(b => b.onclick = () => { UI.aptSort = b.dataset.sort; render(); });
+  const inp = $('#apt-search');
+  if (inp) {
+    inp.oninput = () => { UI.aptSearch = inp.value; };
+    inp.onchange = () => render();
+    inp.onkeydown = (e) => { if (e.key === 'Enter') render(); };
+  }
+
+  $$('.apt-row').forEach(tr => {
+    tr.onclick = (e) => {
+      if (e.target.closest('button')) return;      // 点按钮不算点行
+      openAirportModal(tr.dataset.code);
+    };
+  });
+  $$('.apt-buy').forEach(b => {
+    b.onclick = () => {
+      const apt = APT_BY_CODE[b.dataset.code];
+      const c = canBuyAirport(S, b.dataset.code);
+      if (!c.ok) { toast(c.msg, 'err'); return; }
+      confirmModal(`${c.rival ? '从 ' + c.from + ' 手里购买' : '收购'} ${apt.city} 机场？`,
+        `价格 ${fmtMoney(c.price)}${c.mul > 1 ? `（含 ${c.mul.toFixed(1)}× 溢价）` : ''}。\n` +
+        (c.rival ? `这笔钱会直接进 ${c.from} 的账上。\n` : '') +
+        `收购后：你自己的时刻免费，其他航司每占用一个时刻每月付你 ${fmtMoney(APT_OWNER_FEE)}。`,
+        () => {
+          const r = buyAirport(S, b.dataset.code);
+          if (!r.ok) { toast(r.msg, 'err'); return; }
+          toast(`已买下 ${apt.city} 机场`, 'ok');
+          render();
+        });
+    };
+  });
+  $$('.apt-upg').forEach(b => {
+    b.onclick = () => {
+      const r = startAirportUpgrade(S, b.dataset.code);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast(`扩建开工，${r.months} 个月后完工`, 'ok');
+      render();
+    };
+  });
+  $$('.apt-cnt').forEach(b => {
+    b.onclick = () => {
+      const code = b.dataset.code, d = Number(b.dataset.d);
+      const r = d > 0 ? buyCounters(S, code, 1) : sellCounters(S, code, 1);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      if (d > 0) toast(`柜台 +1（${fmtMoney(r.cost)}）`, 'ok');
+      else toast(`柜台 -1，退回 ${fmtMoney(r.refund)}`, 'info');
+      render();
+    };
+  });
+  $$('.apt-price').forEach(b => {
+    b.onclick = () => {
+      const cur = slotPriceMul(S, b.dataset.code);
+      setSlotPriceMul(S, b.dataset.code, cur + Number(b.dataset.d) * 0.1);
+      render();
+    };
+  });
+  const buildBtn = $('#btn-build-airport');
+  if (buildBtn) buildBtn.onclick = openBuildAirportModal;
 }
 
 /* ---------------- 航线 ---------------- */
@@ -5962,6 +7170,17 @@ function routeCard(r, s, rvIn) {
       </div>
     </div>
 
+    <div style="display:flex;align-items:center;gap:8px;margin-bottom:7px;font-size:11px;flex-wrap:wrap">
+      <span style="color:var(--dim)">执飞</span>
+      ${(() => {
+        const own = Array.isArray(r.planes) ? r.planes.map(uid => S.planes.find(p => p.uid === uid)).filter(Boolean) : [];
+        if (!own.length) return '<span style="color:var(--dim)">同机型自动分摊</span>';
+        return own.slice(0, 4).map(p => `<span class="tag t-cyan" style="font-family:var(--mono)">${p.name}</span>`).join('')
+          + (own.length > 4 ? `<span style="color:var(--dim)">+${own.length - 4}</span>` : '');
+      })()}
+      <button class="btn sm ghost route-planes" data-rid="${r.id}" style="margin-left:auto;height:22px;padding:0 8px;font-size:10.5px">调整</button>
+    </div>
+
     <div class="rc-stats">
       <div>
         <div class="k">客座率</div>
@@ -6039,6 +7258,65 @@ function patchRouteCard(r, s) {
 }
 
 function bindRoutes() {
+  $$('.apt-counter').forEach(b => {
+    b.onclick = () => {
+      const code = b.dataset.code;
+      const apt = APT_BY_CODE[code];
+      const r = buyCounters(S, code, 1);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
+      toast(`${apt.city} 新增 1 个柜台（${fmtMoney(r.cost)}）`, 'ok');
+      render();
+    };
+  });
+  $$('.apt-price').forEach(b => {
+    b.onclick = () => {
+      const code = b.dataset.code;
+      const d = Number(b.dataset.d) * 0.1;
+      const cur = slotPriceMul(S, code);
+      const r = setSlotPriceMul(S, code, cur + d);
+      if (r.ok) render();
+      else toast(r.msg || '调整失败', 'err');
+    };
+  });
+  $$('.reg-buy').forEach(b => {
+    b.onclick = () => {
+      const code = b.dataset.code;
+      const apt = APT_BY_CODE[code];
+      const c = canBuyAirport(S, code);
+      if (!c.ok) { toast(c.msg, 'err'); return; }
+      confirmModal(`${c.rival ? '从 ' + c.from + ' 手里购买' : '收购'} ${apt.city} 机场？`,
+        `价格 ${fmtMoney(c.price)}${c.mul > 1 ? `（原价 ${fmtMoney(Math.round(c.price / c.mul))}，含 ${c.mul.toFixed(1)}× 溢价）` : ''}。\n` +
+        (c.rival ? `这笔钱会直接进 ${c.from} 的账上。\n` : '') +
+        `收购后：你自己的时刻免费，其他航司每占用一个时刻每月付你 ${fmtMoney(APT_OWNER_FEE)}。`,
+        () => {
+          const r = buyAirport(S, code);
+          if (!r.ok) { toast(r.msg, 'err'); return; }
+          toast(`已收购 ${apt.city} 机场`, 'ok');
+          render();
+        });
+    };
+  });
+
+  const buildBtn = $('#btn-build-airport');
+  if (buildBtn) buildBtn.onclick = openBuildAirportModal;
+  $$('.reg-upgrade').forEach(b => {
+    b.onclick = () => {
+      const code = b.dataset.code;
+      const c = canUpgradeAirport(S, code);
+      if (!c.ok) { toast(c.msg, 'err'); return; }
+      const apt = APT_BY_CODE[code];
+      const from = SLOT_LEVELS[c.from - 1], to = SLOT_LEVELS[c.to - 1];
+      confirmModal(`扩建 ${apt.city} 机场？`,
+        `规模 ${c.from} 级（${from.slots} 个时刻）→ ${c.to} 级（${to.slots} 个时刻）。\n` +
+        `投资 ${fmtMoney(c.cost)}，工期 ${SLOT_UPGRADE_MONTHS} 个月，期间容量不变。`,
+        () => {
+          const r = startAirportUpgrade(S, code);
+          if (!r.ok) { toast(r.msg, 'err'); return; }
+          toast(`${apt.city} 扩建开工，${r.months} 个月后完工`, 'ok');
+          render();
+        });
+    };
+  });
   $('#btn-open-route') && ($('#btn-open-route').onclick = openRouteModal);
   $('#btn-open-route2') && ($('#btn-open-route2').onclick = openRouteModal);
   $$('#sort-seg button').forEach(b => b.onclick = () => { UI.sortRoutes = b.dataset.sort; render(); });
@@ -6046,6 +7324,9 @@ function bindRoutes() {
   const clearComp = $('#btn-clear-compete');
   if (clearComp) clearComp.onclick = () => { UI.routeCompete = 'all'; render(); };
 
+  $$('.route-planes').forEach(b => {
+    b.onclick = () => openRoutePlanesModal(Number(b.dataset.rid));
+  });
   $$('.r-type').forEach(b => {
     b.onclick = () => openSwapModal(+b.dataset.rid);
   });
@@ -6261,13 +7542,31 @@ function updateRouteForm() {
   const dup = S.routes.some(r => (r.a === UI.routeA && r.b === UI.routeB) || (r.a === UI.routeB && r.b === UI.routeA));
   const tooFar = dist > type.range;
   const oc = openingCost(A, B, dist);
-  const notEnoughCash = S.cash < oc;
 
   const fake = { a: UI.routeA, b: UI.routeB, typeId: UI.routeType, freq: UI.routeFreq, priceMul: UI.routePrice, openedTurn: S.turn };
   const s = routeStats(S, fake);
   const pool = typePool(S, UI.routeType);
   const needPlanes = s.flights * s.bh / WEEK_HOURS;
   const overCap = pool.ratio + (s.flights * s.bh / Math.max(1, pool.available)) > 1.02;
+
+  // 机场时刻：两端各要 freq 个，不够就开不了
+  const freqNow = Math.min(UI.routeFreq, maxFlights(type, dist));
+  const slotChk = slotCheck(S, UI.routeA, UI.routeB, freqNow);
+  const totalCost = oc + slotChk.cost;
+  const notEnoughCash = S.cash < totalCost;
+  const slotRows = [
+    [UI.routeA, slotChk.a], [UI.routeB, slotChk.b],
+  ].map(([code, info]) => {
+    const apt = APT_BY_CODE[code];
+    const ok = info.free >= freqNow;
+    return `<div class="ledger-row">
+      <span class="lbl">${esc(apt.city)} <span style="color:var(--dim);font-family:var(--mono);font-size:10px">${code}</span></span>
+      <span class="amt" style="font-size:11.5px">
+        <span class="${ok ? 'up' : 'down'}">剩 ${info.free}</span>
+        <span style="color:var(--dim)"> / 共 ${info.cap} · 已用 ${(info.occ * 100).toFixed(0)}%</span>
+      </span>
+    </div>`;
+  }).join('');
 
   const typeOptions = PLANE_TYPES.map(t => {
     const locked = !typeAvailable(S, t.id);
@@ -6315,8 +7614,8 @@ function updateRouteForm() {
           <div><div class="k">月利润</div><div class="v" id="rf-profit">${fmtMoneyRaw(s.profit)}</div></div>
         </div>
         <div style="display:flex;justify-content:space-between;font-size:12px;padding:6px 2px;border-bottom:1px solid rgba(86,145,200,.1)">
-          <span style="color:var(--dim)">开航费用</span>
-          <span class="mono down">${fmtMoney(-oc)}</span>
+          <span style="color:var(--dim)">开航 + 时刻</span>
+          <span class="mono down">${fmtMoney(-totalCost)}</span>
         </div>
         <div style="display:flex;justify-content:space-between;font-size:12px;padding:6px 2px;border-bottom:1px solid rgba(86,145,200,.1)">
           <span style="color:var(--dim)">现有 ${type.cn}</span>
@@ -6336,16 +7635,32 @@ function updateRouteForm() {
           <span class="mono">${(s.maturity * 100).toFixed(0)}%</span>
         </div>
         <div style="height:8px"></div>
+        <div class="ledger" style="margin-bottom:9px">
+          ${slotRows}
+          <div class="ledger-row" style="border-top:1px solid var(--line)">
+            <span class="lbl">本次时刻需求</span>
+            <span class="amt ${slotChk.ok ? '' : 'down'}">${freqNow} 个/每端 · ${fmtMoneyRaw(slotChk.cost)}</span>
+          </div>
+          <div class="ledger-row">
+            <span class="lbl" style="font-size:11px">折合每班</span>
+            <span class="amt" style="font-size:11px;color:var(--dim)">
+              时刻 ${fmtMoneyRaw(freqNow ? slotChk.cost / freqNow : 0)}
+              <span style="color:var(--dim)"> · 预计月利润 </span>
+              <b class="${s.profit >= 0 ? 'up' : 'down'}">${fmtMoneyRaw(freqNow ? s.profit / freqNow : 0)}</b>
+            </span>
+          </div>
+        </div>
         <div id="rf-warn">
           ${tooFar ? `<div class="notice bad" style="margin-bottom:7px">航程超出 ${type.name} 的能力（${type.range} km），请换机型。</div>` : ''}
           ${dup ? `<div class="notice bad" style="margin-bottom:7px">这条航线已经存在。</div>` : ''}
-          ${notEnoughCash ? `<div class="notice bad" style="margin-bottom:7px">现金不足，开航需要 ${fmtMoney(oc)}。</div>` : ''}
+          ${!slotChk.ok && !dup ? `<div class="notice bad" style="margin-bottom:7px">时刻不足：${esc(slotChk.msg)}。降低班次或换个城市对。</div>` : ''}
+          ${notEnoughCash ? `<div class="notice bad" style="margin-bottom:7px">现金不足：开航 ${fmtMoney(oc)} + 时刻 ${fmtMoney(slotChk.cost)}。</div>` : ''}
           ${overCap && !tooFar && !dup ? `<div class="notice warn">该机型运力将超额，实际班次会被削减。建议先购置飞机。</div>` : ''}
         </div>
       </div>
     </div>`;
 
-  if (btn) btn.disabled = dup || tooFar || notEnoughCash;
+  if (btn) btn.disabled = dup || tooFar || notEnoughCash || !slotChk.ok;
 
   $('#sel-type').onchange = (e) => {
     UI.routeType = e.target.value;
@@ -6414,20 +7729,103 @@ function refreshRouteNumbers() {
 
   const warn = document.getElementById('rf-warn');
   const overCap = pool.ratio + (s.flights * s.bh / Math.max(1, pool.available)) > 1.02;
+  const slotChk = slotCheck(S, UI.routeA, UI.routeB, f);
   if (warn) {
     const dup = S.routes.some(r => (r.a === UI.routeA && r.b === UI.routeB) || (r.a === UI.routeB && r.b === UI.routeA));
-    warn.innerHTML = overCap && !dup
-      ? `<div class="notice warn">该机型运力将超额，实际班次会被削减。建议先购置飞机。</div>` : '';
+    let msg = '';
+    if (dup) msg = '<div class="notice bad">这两个城市之间已经开了航线。</div>';
+    else if (!slotChk.ok) msg = `<div class="notice bad">时刻不足：${esc(slotChk.msg)}。可以降低班次，或换一个城市对。</div>`;
+    else if (overCap) msg = `<div class="notice warn">该机型运力将超额，实际班次会被削减。建议先购置飞机。</div>`;
+    warn.innerHTML = msg;
+  }
+
+  const slotBox = document.getElementById('rf-slots');
+  if (slotBox) {
+    const row = (code, info) => {
+      const apt = APT_BY_CODE[code];
+      const cls = info.free >= f ? 'up' : 'down';
+      return `<div class="ledger-row">
+        <span class="lbl">${esc(apt.city)} <span style="color:var(--dim);font-family:var(--mono);font-size:10px">${code}</span></span>
+        <span class="amt" style="font-size:11.5px">
+          <span class="${cls}">剩 ${info.free}</span>
+          <span style="color:var(--dim)"> / 共 ${info.cap} · 已用 ${(info.occ * 100).toFixed(0)}%</span>
+        </span>
+      </div>`;
+    };
+    slotBox.innerHTML = `<div class="ledger" style="margin-bottom:8px">
+      ${row(UI.routeA, slotChk.a)}
+      ${row(UI.routeB, slotChk.b)}
+      <div class="ledger-row" style="border-top:1px solid var(--line)">
+        <span class="lbl">本次需要</span>
+        <span class="amt ${slotChk.ok ? 'up' : 'down'}">${f} 个时刻 / 每端 · ${fmtMoneyRaw(slotChk.cost)}</span>
+      </div>
+    </div>`;
+  }
+
+  const openBtn = document.getElementById('btn-do-open');
+  if (openBtn) {
+    const blocked = slotChk.ok ? '' : slotChk.msg;
+    openBtn.disabled = !!blocked;
+    openBtn.textContent = blocked ? '时刻不足' : '确认开航';
   }
 }
 
 function doOpenRoute() {
   const res = openRoute(S, UI.routeA, UI.routeB, UI.routeType, UI.routeFreq, UI.routePrice);
   if (!res.ok) { toast(res.msg, 'err'); return; }
-  toast(`航线已开通，支付 ${fmtMoney(res.cost)}`, 'ok');
+  toast(`航线已开通，含时刻费共 ${fmtMoney(res.cost)}`, 'ok');
   UI.routeB = null;
   closeModal();
   render();
+}
+
+/* ---------------- 新建机场 ---------------- */
+
+function openBuildAirportModal() {
+  const list = buildableCities(S).slice(0, 60);
+  const rows = list.map(x => {
+    const c = canBuildAirport(S, x.base.code);
+    return `<div class="picker-row" data-code="${x.base.code}">
+      <span class="code" style="width:40px">${x.base.code}</span>
+      <span class="city-name" style="width:90px">${esc(x.base.city)}</span>
+      <span class="city-sub" style="width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(x.base.country)}</span>
+      <span class="mono" style="width:56px;text-align:right;font-size:11px;color:var(--dim)">市场 ${x.base.market}</span>
+      <span class="mono" style="width:74px;text-align:right;font-size:11px;color:var(--dim)">已有 ${x.count} 座</span>
+      <span class="mono" style="margin-left:auto;font-size:11px;color:${c.ok ? 'var(--cyan)' : 'var(--red)'}">${c.ok ? fmtMoney(c.price) : '不可建'}</span>
+    </div>`;
+  }).join('');
+
+  openModal(`
+    <div class="modal-head">
+      <div class="modal-title">新建机场<small>一个城市最多 ${APT_MAX_PER_CITY} 座；你在同一城市最多拥有 1 座</small></div>
+      <button class="modal-x" data-close>✕</button>
+    </div>
+    <div class="modal-body" style="padding:0">
+      <div style="padding:11px 16px;font-size:12px;line-height:1.7;color:var(--text-2);border-bottom:1px solid var(--line)">
+        新建的机场归你所有，时刻容量从 200 起步，可再扩建。
+        自己的时刻免费，别人用你的机场要交使用费。工期 ${APT_BUILD_MONTHS} 个月。
+      </div>
+      <div class="picker-list" style="max-height:min(48vh,420px)">${rows || '<div class="empty">没有可以新建的城市</div>'}</div>
+    </div>
+    <div class="modal-foot"><button class="btn ghost" data-close>关闭</button></div>`, { wide: true });
+
+  $$('#modal-root .picker-row').forEach(row => {
+    row.onclick = () => {
+      const code = row.dataset.code;
+      const c = canBuildAirport(S, code);
+      if (!c.ok) { toast(c.msg, 'err'); return; }
+      const apt = APT_BY_CODE[code];
+      closeModal();
+      confirmModal(`在 ${apt.city} 新建机场？`,
+        `投资 ${fmtMoney(c.price)}，工期 ${APT_BUILD_MONTHS} 个月。\n建成后归你所有，时刻容量 200 个起。`,
+        () => {
+          const r = startBuildAirport(S, code);
+          if (!r.ok) { toast(r.msg, 'err'); return; }
+          toast(`${apt.city} 新机场开工，${r.months} 个月后投入使用`, 'ok');
+          render();
+        });
+    };
+  });
 }
 
 /* ---------------- 更换执飞机型 ---------------- */
@@ -6764,76 +8162,202 @@ function renderFleet() {
 
 /* ---------------- 客舱布局 ---------------- */
 
-function cabinTabHtml() {
-  const types = [...new Set(S.planes.map(p => p.typeId))]
-    .map(id => ({ t: TYPE_BY_ID[id], count: S.planes.filter(p => p.typeId === id).length }))
-    .sort((a, b) => b.t.seats - a.t.seats);
+/* ---------------- 调整航线的执飞飞机 ---------------- */
 
-  if (!types.length) {
+function openRoutePlanesModal(routeId) {
+  const route = S.routes.find(r => r.id === routeId);
+  if (!route) return;
+  const A = APT_BY_CODE[route.a], B = APT_BY_CODE[route.b];
+  const t = TYPE_BY_ID[route.typeId];
+  const cands = freePlanesFor(S, route.typeId, routeId);
+  const chosen = new Set(Array.isArray(route.planes) ? route.planes : []);
+  const dist = distance(A, B);
+  const bh = blockHours(t, dist);
+  const needPlanes = Math.max(1, Math.ceil(route.freq * bh / WEEK_HOURS));
+
+  const row = (p) => {
+    const on = chosen.has(p.uid);
+    const cab = p.cabin || defaultCabin(t);
+    return `<div class="picker-row ${on ? 'sel' : ''}" data-uid="${p.uid}" style="cursor:pointer">
+      <span style="width:16px;text-align:center;color:${on ? 'var(--cyan)' : 'var(--dim)'}">${on ? '✓' : '○'}</span>
+      <b class="mono" style="font-size:12px;width:66px">${p.name}</b>
+      <span class="city-sub" style="width:78px">机龄 ${p.age.toFixed(1)} 年</span>
+      <span class="city-sub" style="width:64px">状况 ${p.cond.toFixed(0)}%</span>
+      <span class="mono" style="width:104px;font-size:11px;color:var(--dim)">${cab.f}★ ${cab.c}◆ ${cab.y}●</span>
+      <span class="mono" style="margin-left:auto;font-size:11px;color:var(--dim)">
+        ${p.leased ? '租赁' : '自有'}
+      </span>
+    </div>`;
+  };
+
+  openModal(`
+    <div class="modal-head">
+      <div class="modal-title">调整执飞飞机<small>${esc(A.city)} ⇄ ${esc(B.city)} · ${t.cn} · 每周 ${route.freq} 班</small></div>
+      <button class="modal-x" data-close>✕</button>
+    </div>
+    <div class="modal-body" style="padding:0">
+      <div style="padding:11px 16px;font-size:12px;line-height:1.7;color:var(--text-2);border-bottom:1px solid var(--line)">
+        这条航线每周 ${route.freq} 班、单班 ${bh.toFixed(1)} 小时，<b style="color:var(--text)">大约需要 ${needPlanes} 架</b>才排得开。
+        <br>不选任何飞机 = 同机型自动分摊（和以前一样）；只选特定的几架，运力和客舱布局就只算这几架。
+      </div>
+      <div class="picker-list" style="max-height:min(46vh,400px)">
+        ${cands.length ? cands.map(row).join('') : '<div class="empty">这个机型没有可用的飞机了</div>'}
+      </div>
+    </div>
+    <div class="modal-foot" style="justify-content:space-between">
+      <button class="btn ghost" id="rp-clear">清空（改回自动分摊）</button>
+      <div style="display:flex;gap:8px">
+        <button class="btn ghost" data-close>取消</button>
+        <button class="btn primary" id="rp-save">保存</button>
+      </div>
+    </div>`, { wide: true });
+
+  $$('#modal-root .picker-row').forEach(el => {
+    el.onclick = () => {
+      const uid = Number(el.dataset.uid);
+      if (chosen.has(uid)) chosen.delete(uid); else chosen.add(uid);
+      el.classList.toggle('sel');
+      const mark = el.querySelector('span');
+      mark.textContent = chosen.has(uid) ? '✓' : '○';
+      mark.style.color = chosen.has(uid) ? 'var(--cyan)' : 'var(--dim)';
+    };
+  });
+
+  const clr = $('#rp-clear');
+  if (clr) clr.onclick = () => {
+    setRoutePlanes(S, routeId, []);
+    toast('已改回同机型自动分摊', 'info');
+    closeModal(); render();
+  };
+
+  const save = $('#rp-save');
+  if (save) save.onclick = () => {
+    const r = setRoutePlanes(S, routeId, [...chosen]);
+    if (!r.ok) { toast(r.msg, 'err'); return; }
+    toast(r.count ? `已指定 ${r.count} 架飞机执飞` : '已改回自动分摊', 'ok');
+    closeModal(); render();
+  };
+}
+
+/* ---------------- 客舱布局（每架飞机独立） ---------------- */
+
+function cabinTabHtml() {
+  const planes = S.planes.slice().sort((a, b) => a.typeId.localeCompare(b.typeId) || a.age - b.age);
+  if (!planes.length) {
     return `<div class="panel"><div class="empty"><span class="ico">🪑</span>先买一架飞机，才能配置客舱</div></div>`;
   }
 
   const intro = `<div class="notice info" style="margin-bottom:12px">
     <div>
-      <b>同一机型的全部飞机共用一套客舱布局。</b><br>
+      <b>每架飞机可以各自改装客舱。</b>同型号的多架飞机飞同一条航线时，按它们的平均布局计算运力。<br>
       头等舱占 4.2 个经济舱的空间、卖 4.6 倍票价；商务舱占 2.4 个空间、卖 2.55 倍。
-      商务旅客多的航线要多配两舱，纯旅游航线全经济舱更划算——但两舱必须"对上"航线的客源结构，空着就是纯亏。
+      商务客多的航线多配两舱，纯旅游航线全经济舱更划算——但两舱必须"对上"航线的客源结构，空着就是纯亏。
     </div>
   </div>`;
 
-  const cards = types.map(({ t, count }) => {
-    const info = cabinInfo(S, t.id);
-    const usedPct = info.used / info.max;
-    const wF = info.f * CABIN_BY_KEY.f.weight, wC = info.c * CABIN_BY_KEY.c.weight, wY = info.y;
-    const pct = v => (v / info.max * 100).toFixed(1) + '%';
+  /* 按机型分组 */
+  const byType = new Map();
+  for (const p of planes) {
+    if (!byType.has(p.typeId)) byType.set(p.typeId, []);
+    byType.get(p.typeId).push(p);
+  }
 
-    const row = (c) => {
-      const n = info[c.key];
-      const svcId = S.service[c.key] || 'standard';
-      return `<div class="cabin-row">
-        <span class="cabin-k" style="color:${c.color}">${c.icon} ${c.name}</span>
-        <div class="stepper">
-          <button class="cab-step" data-t="${t.id}" data-k="${c.key}" data-d="-1">−</button>
-          <div class="val" style="min-width:44px">${n}</div>
-          <button class="cab-step" data-t="${t.id}" data-k="${c.key}" data-d="1">＋</button>
+  const typeBlocks = [...byType.entries()].sort((a, b) => TYPE_BY_ID[b[0]].seats - TYPE_BY_ID[a[0]].seats).map(([typeId, list]) => {
+    const t = TYPE_BY_ID[typeId];
+    const avg = cabinOf(S, typeId);
+    const avgTotal = cabinTotal(avg);
+
+    const planeCards = list.map(p => {
+      const cab = p.cabin || (p.cabin = defaultCabin(t));
+      const used = cabinUsed(cab);
+      const pct = v => (v / t.seats * 100).toFixed(1) + '%';
+      const wF = (cab.f || 0) * CABIN_BY_KEY.f.weight;
+      const wC = (cab.c || 0) * CABIN_BY_KEY.c.weight;
+      const wY = cab.y || 0;
+      const total = cabinTotal(cab);
+
+      const row = (c) => {
+        const n = cab[c.key] || 0;
+        return `<div class="cabin-row" style="padding:5px 0">
+          <span class="cabin-k" style="color:${c.color};width:52px">${c.icon}${c.name}</span>
+          <div class="stepper">
+            <button class="cab-step" data-uid="${p.uid}" data-k="${c.key}" data-d="-1">−</button>
+            <div class="val" style="min-width:40px">${n}</div>
+            <button class="cab-step" data-uid="${p.uid}" data-k="${c.key}" data-d="1">＋</button>
+          </div>
+          <span class="cabin-w" style="width:84px">${(n * c.weight).toFixed(0)} 当量 · ${c.fareMul.toFixed(2)}×</span>
+          <span style="margin-left:auto;font-size:10.5px;color:var(--dim)">${(c.demandBiz * 100).toFixed(0)}%/${(c.demandTour * 100).toFixed(0)}%</span>
+        </div>`;
+      };
+
+      return `<div style="padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:rgba(255,255,255,.02)">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+          <b class="mono" style="font-size:12px">${p.name}</b>
+          <span class="tag t-dim">机龄 ${p.age.toFixed(1)} 年</span>
+          <span style="margin-left:auto;font-size:11px;color:var(--text-2)">
+            <b class="mono ${used >= t.seats ? 'cyan' : ''}">${Math.round(used)}</b>
+            <span style="color:var(--dim)"> / ${t.seats} 当量 · ${total} 座</span>
+          </span>
         </div>
-        <span class="cabin-w">${(n * c.weight).toFixed(0)} 当量 · ${c.fareMul.toFixed(2)}×</span>
-        <select class="input cabin-svc cab-svc" data-t="${t.id}" data-k="${c.key}">
-          ${SERVICE_LEVELS.map(s => `<option value="${s.id}" ${s.id === svcId ? 'selected' : ''}>${s.name}</option>`).join('')}
-        </select>
-        <span class="cabin-demand" title="商务客 / 旅游客中选乘该舱的比例">客源 ${(c.demandBiz * 100).toFixed(0)}%/${(c.demandTour * 100).toFixed(0)}%</span>
+        <div class="cabin-bar" style="height:5px">
+          <i class="f" style="width:${pct(wF)}"></i>
+          <i class="c" style="width:${pct(wC)}"></i>
+          <i class="y" style="width:${pct(wY)}"></i>
+        </div>
+        ${CABINS.map(row).join('')}
       </div>`;
-    };
+    }).join('');
+
+    const bulkRow = (c) => `<div class="cabin-row" style="padding:5px 0">
+      <span class="cabin-k" style="color:${c.color};width:52px">${c.icon}${c.name}</span>
+      <div class="stepper">
+        <button class="cab-bulk" data-t="${t.id}" data-k="${c.key}" data-d="-1">−</button>
+        <div class="val" style="min-width:40px">${avg[c.key] || 0}</div>
+        <button class="cab-bulk" data-t="${t.id}" data-k="${c.key}" data-d="1">＋</button>
+      </div>
+      <span style="margin-left:auto;font-size:10.5px;color:var(--dim)">${list.length} 架一起改</span>
+    </div>`;
 
     return `<div class="panel" style="padding:13px 15px">
       <div style="display:flex;align-items:center;gap:9px;margin-bottom:10px">
         <b style="font-size:14px">${t.name}</b>
-        <span class="tag t-dim">${count} 架</span>
-        <span style="margin-left:auto;font-size:11.5px;color:var(--text-2)">
-          座位当量 <b class="mono ${usedPct > 0.999 ? 'cyan' : 'warn'}">${Math.round(info.used)}</b>
-          <span style="color:var(--dim)"> / ${info.max}</span>
-          <span style="color:var(--dim)"> · 实际 ${info.total} 座</span>
-        </span>
+        <span class="tag t-dim">${list.length} 架</span>
+        ${list.length > 1 ? `<span style="font-size:11px;color:var(--dim)">航线按平均布局计算：头等 ${avg.f} · 商务 ${avg.c} · 经济 ${avg.y}（${avgTotal} 座）</span>` : ''}
+        <span style="margin-left:auto;font-size:10.5px;color:var(--dim)">座位当量上限 ${t.seats}</span>
       </div>
-
-      <div class="cabin-bar">
-        <i class="f" style="width:${pct(wF)}"></i>
-        <i class="c" style="width:${pct(wC)}"></i>
-        <i class="y" style="width:${pct(wY)}"></i>
+      <div style="padding:10px 11px;border:1px dashed rgba(53,220,255,.3);border-radius:8px;
+           background:rgba(53,220,255,.04);margin-bottom:9px">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+          <b style="font-size:12px;color:var(--cyan)">整个机型统一设置</b>
+          <span style="font-size:10.5px;color:var(--dim)">一次性把 ${list.length} 架改成同一套布局</span>
+        </div>
+        ${CABINS.map(bulkRow).join('')}
       </div>
-      <div class="cabin-legend">
-        <span style="color:var(--amber)">★ 头等 <b>${info.f}</b> 座</span>
-        <span style="color:var(--violet)">◆ 商务 <b>${info.c}</b> 座</span>
-        <span style="color:var(--cyan)">● 经济 <b>${info.y}</b> 座</span>
-        <span style="margin-left:auto">两舱占比 <b>${info.total > 0 ? ((info.premSeats / info.total) * 100).toFixed(0) : 0}%</b></span>
-      </div>
-
-      ${CABINS.map(row).join('')}
+      <div class="grid" style="gap:8px">${planeCards}</div>
     </div>`;
   }).join('');
 
-  return intro + `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(500px,1fr));gap:10px">${cards}</div>`;
+  /* 客舱服务（全公司统一） */
+  const svcBlock = `<div class="panel" style="padding:13px 15px">
+    <div style="display:flex;align-items:center;gap:9px;margin-bottom:10px">
+      <b style="font-size:14px">客舱服务等级</b>
+      <span style="font-size:10.5px;color:var(--dim)">全公司统一，影响口碑与成本</span>
+    </div>
+    ${CABINS.map(c => {
+      const svcId = S.service[c.key] || 'standard';
+      return `<div class="cabin-row">
+        <span class="cabin-k" style="color:${c.color}">${c.icon} ${c.name}</span>
+        <select class="input cabin-svc cab-svc" data-k="${c.key}" data-t="" style="width:120px">
+          ${SERVICE_LEVELS.map(s => `<option value="${s.id}" ${s.id === svcId ? 'selected' : ''}>${s.name}</option>`).join('')}
+        </select>
+        <span class="cabin-w" style="margin-left:8px">${SERVICE_BY_ID[svcId] ? SERVICE_BY_ID[svcId].desc || '' : ''}</span>
+      </div>`;
+    }).join('')}
+  </div>`;
+
+  return intro + typeBlocks + svcBlock;
 }
+
 
 function fleetTips(avgAge, avgCond, usedHours, capacity, planes) {
   const tips = [];
@@ -6867,13 +8391,27 @@ function bindFleet() {
   if (fb) fb.onclick = () => { UI.fleetType = null; render(); };
 
   // 客舱布局
-  $$('.cab-step').forEach(b => {
+  $$('.cab-bulk').forEach(b => {
     b.onclick = () => {
       const typeId = b.dataset.t, k = b.dataset.k, d = +b.dataset.d;
       const cur = cabinOf(S, typeId);
       const want = { f: cur.f, c: cur.c, y: cur.y };
       want[k] = Math.max(0, (cur[k] || 0) + d);
       setCabin(S, typeId, want);
+      toast(`全部 ${S.planes.filter(p => p.typeId === typeId).length} 架已同步`, 'info');
+      render();
+    };
+  });
+  $$('.cab-step').forEach(b => {
+    b.onclick = () => {
+      const uid = +b.dataset.uid, k = b.dataset.k, d = +b.dataset.d;
+      const plane = S.planes.find(p => p.uid === uid);
+      if (!plane) return;
+      const cur = plane.cabin || defaultCabin(TYPE_BY_ID[plane.typeId]);
+      const want = { f: cur.f, c: cur.c, y: cur.y };
+      want[k] = Math.max(0, (cur[k] || 0) + d);
+      const r = setPlaneCabin(S, uid, want);
+      if (!r.ok) { toast(r.msg, 'err'); return; }
       render();
     };
   });
@@ -8249,6 +9787,11 @@ function nextTurn() {
     const bigSwing = report.revenue > 0 && Math.abs(report.profit - (S.history[S.history.length - 2]?.profit ?? 0)) > Math.abs(report.profit) * 0.9 + 3e6;
     const repDrop = beforeRep - S.reputation > 2.5;
 
+    if (S.pendingAirportSeized) {
+      const s = S.pendingAirportSeized;
+      S.pendingAirportSeized = null;
+      toast(`${s.city} 机场被政府收回：连续 6 个月没有扩建`, 'err');
+    }
     maybeShowAllianceNews();
     if (report.event || report.over || bigSwing || repDrop || S.turn <= 3) {
       showReport(report);
@@ -8336,93 +9879,212 @@ function startHubStats() {
   });
 }
 
+/* ---------------- 开局向导：起名 → 徽标 → 总部 ---------------- */
+
+const NAME_IDEAS = [
+  '云翼航空', '长风航空', '星洲航空', '沧海航空', '青鸟航空',
+  '远航航空', '天衢航空', '鹏程航空', '寰宇航空', '银河航空',
+];
+
 function showStartPicker() {
-  const stats = startHubStats();
-  const ranked = stats.slice().sort((x, y) => y.score - x.score);
-  const topSet = new Set(ranked.slice(0, 4).map(s => s.apt.code));
-  const byCode = new Map(stats.map(s => [s.apt.code, s]));
-  let picked = 'CTU';
-  let query = '';
-
-  const rowHtml = (s) => {
-    const a = s.apt;
-    return `<div class="picker-row ${a.code === picked ? 'sel' : ''}" data-code="${a.code}" style="padding:7px 10px">
-      <span class="code" style="width:40px">${a.code}</span>
-      <span class="city-name" style="width:78px">${esc(a.city)}</span>
-      <span class="city-sub" style="width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.country)}</span>
-      <span class="mono" style="width:52px;text-align:right;font-size:11px;color:var(--dim)">市场 ${a.market}</span>
-      <span class="mono" style="width:56px;text-align:right;font-size:11px;color:var(--violet)">两舱 ${a.biz}%</span>
-      <span class="mono" style="width:104px;text-align:right;font-size:11px;color:var(--cyan)">可飞 ${s.count} 个航点</span>
-      <span style="margin-left:auto;display:flex;gap:4px">
-        ${s.rival ? `<span class="tag t-red" title="${s.rival.name} 的枢纽，开局就正面竞争">⚔ ${s.rival.name}</span>` : ''}
-        ${topSet.has(a.code) ? '<span class="tag t-green">推荐</span>' : ''}
-      </span>
-    </div>`;
+  const draft = {
+    company: sessionStorage.getItem('at_name') || '云翼航空',
+    logo: { shape: 'swoosh', color: '#35dcff' },
+    hub: 'CTU',
+    step: 1,
   };
 
-  const listHtml = () => {
-    const q = query.trim().toLowerCase();
-    let list = stats.filter(s => !q || s.apt.code.toLowerCase().includes(q)
-      || s.apt.city.includes(q) || s.apt.country.includes(q));
-    list = list.sort((x, y) => y.score - x.score).slice(0, 60);
-    return list.map(rowHtml).join('') || '<div style="padding:20px;text-align:center;color:var(--dim);font-size:12px">没有匹配的机场</div>';
-  };
+  const steps = ['公司名称', '公司徽标', '总部机场'];
 
-  const summaryHtml = () => {
-    const s = byCode.get(picked);
-    const a = s.apt;
-    return `<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-      <div>
-        <span class="code" style="font-size:15px">${a.code}</span>
-        <b style="font-size:15px;margin-left:6px">${esc(a.city)}</b>
-        <span style="font-size:11.5px;color:var(--dim);margin-left:6px">${esc(a.country)} · ${a.continent}</span>
-      </div>
-      <span style="font-size:11.5px;color:var(--text-2)">市场规模 <b class="mono">${a.market}</b> · 商务客 <b class="mono">${a.biz}%</b> · DC-3 航程内可飞 <b class="mono cyan">${s.count}</b> 个航点</span>
-      ${s.rival ? `<span class="tag t-red" style="margin-left:auto">⚠ ${s.rival.name} 的枢纽就在这里</span>` : '<span class="tag t-green" style="margin-left:auto">无对手枢纽</span>'}
-    </div>`;
-  };
-
-  openModal(`
+  const headHtml = () => `
     <div class="modal-head">
-      <div class="modal-title">选择总部<small>1965 年 · 你的第一家基地机场</small></div>
+      <div class="modal-title">创建你的航空公司<small>第 ${draft.step} 步 / 3 · ${steps[draft.step - 1]}</small></div>
     </div>
-    <div class="modal-body" style="padding:0">
-      <div style="padding:12px 16px 10px;font-size:12px;line-height:1.7;color:var(--text-2);border-bottom:1px solid var(--line)">
-        总部决定了你起步时能飞到哪里、面对多少竞争。<br>
-        <b style="color:var(--text)">大城市</b>客流多但对手也扎堆；<b style="color:var(--text)">中小城市</b>清净，但要靠你自己把市场做起来。
-        带 <span class="tag t-red" style="font-size:10px">⚔</span> 的机场是某家对手的枢纽——开局就要正面抢客源。
-      </div>
-      <div style="padding:10px 14px;border-bottom:1px solid var(--line)">
-        <input class="input" id="hub-search" placeholder="搜索城市、代码或国家…" style="max-width:340px">
-      </div>
-      <div id="hub-list" style="max-height:min(46vh, 420px);overflow-y:auto"></div>
-    </div>
-    <div class="modal-foot" style="justify-content:space-between;align-items:center">
-      <div id="hub-summary" style="font-size:12px"></div>
-      <button class="btn primary" id="btn-choose-hub">在这里起步 →</button>
-    </div>`, { wide: true, closable: false });
+    <div style="display:flex;gap:0;padding:0 18px;border-bottom:1px solid var(--line)">
+      ${steps.map((s, i) => {
+        const n = i + 1;
+        const on = n === draft.step, done = n < draft.step;
+        return `<div style="flex:1;padding:10px 0;text-align:center;font-size:11.5px;
+          color:${on ? 'var(--cyan)' : done ? 'var(--green)' : 'var(--dim)'};
+          border-bottom:2px solid ${on ? 'var(--cyan)' : done ? 'rgba(35,224,141,.5)' : 'transparent'};
+          margin-bottom:-1px;letter-spacing:.5px">${done ? '✓' : n}. ${s}</div>`;
+      }).join('')}
+    </div>`;
 
-  const paint = () => {
-    $('#hub-list').innerHTML = listHtml();
-    $('#hub-summary').innerHTML = summaryHtml();
-    $('#hub-list').querySelectorAll('.picker-row').forEach(row => {
-      row.onclick = () => { picked = row.dataset.code; paint(); };
-    });
-    const sel = $('#hub-list').querySelector('.picker-row.sel');
-    if (sel) sel.scrollIntoView({ block: 'center' });
+  /* ---------- 第 1 步：名字 ---------- */
+  const stepName = () => {
+    openModal(headHtml() + `
+      <div class="modal-body">
+        <div style="font-size:12px;color:var(--text-2);line-height:1.8;margin-bottom:16px">
+          1965 年，航空业刚刚进入喷气时代。你要给它起个名字——这个名字会出现在航站楼、
+          机票和对手的竞争简报里。
+        </div>
+        <div class="field">
+          <label>航空公司名称</label>
+          <input class="input" id="wiz-name" maxlength="12" value="${esc(draft.company)}"
+            placeholder="例如：云翼航空" style="font-size:16px;height:44px;letter-spacing:1px">
+          <div style="font-size:10.5px;color:var(--dim);margin-top:6px">最多 12 个字</div>
+        </div>
+        <div style="font-size:10.5px;color:var(--dim);letter-spacing:1.2px;text-transform:uppercase;margin:18px 0 8px">或者挑一个</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${NAME_IDEAS.map(n => `<button class="btn sm ghost wiz-suggest" data-n="${n}">${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn primary" id="wiz-next" style="min-width:120px">下一步 →</button>
+      </div>`, { closable: false });
+
+    const inp = $('#wiz-name');
+    inp.focus();
+    inp.select();
+    $$('.wiz-suggest').forEach(b => b.onclick = () => { inp.value = b.dataset.n; inp.focus(); });
+    inp.onkeydown = (ev) => { if (ev.key === 'Enter') $('#wiz-next').click(); };
+    $('#wiz-next').onclick = () => {
+      const v = inp.value.trim();
+      if (v.length < 2) { toast('名字太短了，至少 2 个字', 'err'); return; }
+      draft.company = v;
+      draft.step = 2;
+      renderWizard();
+    };
   };
 
-  $('#hub-search').oninput = (e) => { query = e.target.value; paint(); };
-  paint();
+  /* ---------- 第 2 步：徽标 ---------- */
+  const stepLogo = () => {
+    openModal(headHtml() + `
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;gap:16px;margin-bottom:18px">
+          <div style="width:76px;height:72px;flex-shrink:0" id="wiz-logo-preview">
+            ${logoSvg(draft.logo.shape, draft.logo.color)}
+          </div>
+          <div>
+            <div style="font-size:17px;font-weight:700">${esc(draft.company)}</div>
+            <div style="font-size:11.5px;color:var(--dim);margin-top:3px">${LOGO_SHAPE_CN[draft.logo.shape]} · 1965 — 2025</div>
+          </div>
+        </div>
+        <div style="font-size:10.5px;color:var(--dim);letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px">图案</div>
+        <div class="logo-pick" style="margin-bottom:18px">
+          ${LOGO_SHAPES.map(sh => `<button class="logo-opt ${draft.logo.shape === sh ? 'on' : ''}" data-shape="${sh}" title="${LOGO_SHAPE_CN[sh]}">${logoSvg(sh, draft.logo.color)}</button>`).join('')}
+        </div>
+        <div style="font-size:10.5px;color:var(--dim);letter-spacing:1.2px;text-transform:uppercase;margin-bottom:8px">主色</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${LOGO_COLORS.map(c => `<button class="color-opt ${draft.logo.color === c ? 'on' : ''}" data-color="${c}" style="background:${c}"></button>`).join('')}
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between">
+        <button class="btn ghost" id="wiz-back">← 上一步</button>
+        <button class="btn primary" id="wiz-next" style="min-width:120px">下一步 →</button>
+      </div>`, { closable: false });
 
-  $('#btn-choose-hub').onclick = () => {
-    S = newGame({ hub: picked });
-    _prevCash = null; _prevProfit = null;
-    UI.tab = 'routes';
-    closeModal();
-    render();
-    showIntro();
+    const paint = () => {
+      $('#wiz-logo-preview').innerHTML = logoSvg(draft.logo.shape, draft.logo.color);
+      $$('.logo-opt').forEach(b => {
+        b.classList.toggle('on', b.dataset.shape === draft.logo.shape);
+        b.innerHTML = logoSvg(b.dataset.shape, draft.logo.color);
+      });
+    };
+    $$('.logo-opt').forEach(b => b.onclick = () => { draft.logo.shape = b.dataset.shape; paint(); });
+    $$('.color-opt').forEach(b => b.onclick = () => { draft.logo.color = b.dataset.color; paint(); });
+    $('#wiz-back').onclick = () => { draft.step = 1; renderWizard(); };
+    $('#wiz-next').onclick = () => { draft.step = 3; renderWizard(); };
   };
+
+  /* ---------- 第 3 步：总部 ---------- */
+  const stepHub = () => {
+    const stats = startHubStats();
+    const ranked = stats.slice().sort((x, y) => y.score - x.score);
+    const topSet = new Set(ranked.slice(0, 4).map(s => s.apt.code));
+    const byCode = new Map(stats.map(s => [s.apt.code, s]));
+    let query = '';
+
+    const rowHtml = (s) => {
+      const a = s.apt;
+      return `<div class="picker-row ${a.code === draft.hub ? 'sel' : ''}" data-code="${a.code}" style="padding:7px 10px">
+        <span class="code" style="width:40px">${a.code}</span>
+        <span class="city-name" style="width:78px">${esc(a.city)}</span>
+        <span class="city-sub" style="width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a.country)}</span>
+        <span class="mono" style="width:52px;text-align:right;font-size:11px;color:var(--dim)">市场 ${a.market}</span>
+        <span class="mono" style="width:56px;text-align:right;font-size:11px;color:var(--violet)">两舱 ${a.biz}%</span>
+        <span class="mono" style="width:104px;text-align:right;font-size:11px;color:var(--cyan)">可飞 ${s.count} 个航点</span>
+        <span style="margin-left:auto;display:flex;gap:4px">
+          ${s.rival ? `<span class="tag t-red" title="${s.rival.name} 的枢纽，开局就正面竞争">⚔ ${s.rival.name}</span>` : ''}
+          ${topSet.has(a.code) ? '<span class="tag t-green">推荐</span>' : ''}
+        </span>
+      </div>`;
+    };
+
+    const listHtml = () => {
+      const q = query.trim().toLowerCase();
+      let list = stats.filter(s => !q || s.apt.code.toLowerCase().includes(q)
+        || s.apt.city.includes(q) || s.apt.country.includes(q));
+      list = list.sort((x, y) => y.score - x.score).slice(0, 60);
+      return list.map(rowHtml).join('') || '<div style="padding:20px;text-align:center;color:var(--dim);font-size:12px">没有匹配的机场</div>';
+    };
+
+    const summaryHtml = () => {
+      const s = byCode.get(draft.hub);
+      if (!s) return '';
+      const a = s.apt;
+      return `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <span class="code" style="font-size:14px">${a.code}</span>
+          <b style="font-size:14px;margin-left:5px">${esc(a.city)}</b>
+        </div>
+        <span style="font-size:11px;color:var(--text-2)">市场 <b class="mono">${a.market}</b> · 可飞 <b class="mono cyan">${s.count}</b> 个航点</span>
+        ${s.rival ? `<span class="tag t-red">⚠ ${s.rival.name} 也在这里</span>` : '<span class="tag t-green">无对手枢纽</span>'}
+      </div>`;
+    };
+
+    openModal(headHtml() + `
+      <div class="modal-body" style="padding:0">
+        <div style="padding:11px 16px;font-size:12px;line-height:1.7;color:var(--text-2);border-bottom:1px solid var(--line)">
+          总部决定了你起步时能飞到哪里、面对多少竞争。
+          <b style="color:var(--text)">大城市</b>客流多但对手扎堆；<b style="color:var(--text)">中小城市</b>清净，但要自己把市场做起来。
+        </div>
+        <div style="padding:10px 14px;border-bottom:1px solid var(--line)">
+          <input class="input" id="hub-search" placeholder="搜索城市、代码或国家…" style="max-width:340px">
+        </div>
+        <div id="hub-list" style="max-height:min(40vh, 380px);overflow-y:auto"></div>
+      </div>
+      <div class="modal-foot" style="justify-content:space-between;align-items:center">
+        <button class="btn ghost" id="wiz-back">← 上一步</button>
+        <div style="display:flex;align-items:center;gap:12px">
+          <div id="hub-summary" style="font-size:12px"></div>
+          <button class="btn primary" id="btn-choose-hub">在这里起步 →</button>
+        </div>
+      </div>`, { wide: true, closable: false });
+
+    const paint = () => {
+      $('#hub-list').innerHTML = listHtml();
+      $('#hub-summary').innerHTML = summaryHtml();
+      $$('#hub-list .picker-row').forEach(row => {
+        row.onclick = () => { draft.hub = row.dataset.code; paint(); };
+      });
+      const sel = $('#hub-list').querySelector('.picker-row.sel');
+      if (sel) sel.scrollIntoView({ block: 'center' });
+    };
+
+    $('#hub-search').oninput = (e) => { query = e.target.value; paint(); };
+    paint();
+
+    $('#wiz-back').onclick = () => { draft.step = 2; renderWizard(); };
+    $('#btn-choose-hub').onclick = () => {
+      try { sessionStorage.setItem('at_name', draft.company); } catch (_) {}
+      S = newGame({ hub: draft.hub, company: draft.company, logo: draft.logo });
+      _prevCash = null; _prevProfit = null;
+      UI.tab = 'routes';
+      closeModal();
+      render();
+      showIntro();
+    };
+  };
+
+  const renderWizard = () => {
+    if (draft.step === 1) stepName();
+    else if (draft.step === 2) stepLogo();
+    else stepHub();
+  };
+
+  renderWizard();
 }
 
 function showIntro() {
@@ -8522,7 +10184,8 @@ function showSettings() {
         </div>
       </div>
     </div>
-    <div class="modal-foot">
+    <div class="modal-foot" style="justify-content:space-between">
+      <span style="font-size:10.5px;color:var(--dim);font-family:var(--mono)">版本 ${BUILD_ID}</span>
       <button class="btn ghost" data-close>关闭</button>
     </div>`);
 
@@ -8724,15 +10387,17 @@ function boot() {
 
   if (isDemo || isNew) {
     const [, tab, extra] = hash.split(':');
-    if (tab && ['dash','map','routes','fleet','network','finance','marketing','log'].includes(tab)) UI.tab = tab;
+    if (tab && ['dash','routes','airports','fleet','network','finance','marketing','log'].includes(tab)) UI.tab = tab;
     if (extra === 'route') setTimeout(() => { UI.tab = 'routes'; render(); setTimeout(openRouteModal, 60); }, 120);
     if (extra === 'report') setTimeout(() => { nextTurn(); }, 200);
     if (extra === 'help') setTimeout(showHelp, 200);
     if (extra === 'intro') setTimeout(showIntro, 200);
     if (extra === 'pick') setTimeout(showStartPicker, 200);
     if (extra === 'settings') setTimeout(showSettings, 200);
+    if (extra === 'airport') setTimeout(() => { UI.tab='dash'; render(); setTimeout(()=>openAirportModal(hash.split(':')[3] || 'CTU'), 200); }, 200);
     if (extra === 'focus') setTimeout(() => { UI.pickA = S.hubs[0]; render(); }, 200);
-    if (extra === 'flatmap') setTimeout(() => { UI.tab = 'map'; UI.mapMode = 'flat'; render(); }, 200);
+    if (extra === 'build') setTimeout(() => { UI.tab = 'routes'; render(); setTimeout(openBuildAirportModal, 260); }, 200);
+    if (extra === 'zoom') setTimeout(() => { UI.cam.zoom = 6; render(); }, 200);
     if (extra === 'apps') setTimeout(() => {
       S.reputation = 70; S.cash += 5e8;
       if (S.alliance) leaveAlliance(S);
